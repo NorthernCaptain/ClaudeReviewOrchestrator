@@ -137,15 +137,24 @@ const isDirectInvocation = () => {
 if (isDirectInvocation()) {
     try {
         const args = process.argv.slice(2)
+        let badValue = false
         const take = (flag) => {
             const i = args.indexOf(flag)
             if (i < 0) return null
             const [, value] = args.splice(i, 2)
+            if (value === undefined || value.startsWith("-")) badValue = true
             return value
         }
         const lockTarget = take("--lock")
         const record = take("--record")
-        if (!lockTarget || args.length === 0) {
+        // Only --lock and --record, each with a value: `--help` would
+        // otherwise be taken as a settings path or a flag value.
+        if (
+            badValue ||
+            !lockTarget ||
+            args.length === 0 ||
+            args.some((a) => a.startsWith("-"))
+        ) {
             process.stderr.write(
                 "usage: remove-gemini-settings.mjs --lock <lockTarget> [--record <file>] <settingsPath>...\n"
             )

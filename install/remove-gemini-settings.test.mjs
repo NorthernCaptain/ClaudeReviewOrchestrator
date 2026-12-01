@@ -3,11 +3,13 @@
  * Author: Leo Khramov
  */
 
+import { spawnSync } from "node:child_process"
 import {
     chmodSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
     rmSync,
     statSync,
@@ -15,6 +17,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { mergeGeminiSettings, OLD_MARK } from "./merge-gemini-settings.mjs"
 import { parseJsonc } from "./jsonc.mjs"
 import {
@@ -351,5 +354,32 @@ describe("removeAllGeminiSettings", () => {
                 },
             })
         ).rejects.toThrow(`can't read ${good}`)
+    })
+})
+
+describe("remove-gemini-settings.mjs command line", () => {
+    test.each([
+        [["--lock", "lock", "--help"]],
+        [["--lock", "--help", "settings.json"]],
+        [["--lock", "lock", "s.json", "--record"]],
+    ])("%j prints usage and writes nothing", (args) => {
+        const cwd = mkdtempSync(path.join(tmpdir(), "gemini-cli-"))
+        try {
+            const r = spawnSync(
+                process.execPath,
+                [
+                    fileURLToPath(
+                        new URL("./remove-gemini-settings.mjs", import.meta.url)
+                    ),
+                    ...args,
+                ],
+                { cwd, encoding: "utf8" }
+            )
+            expect(r.status).toBe(1)
+            expect(r.stderr).toMatch(/^usage: /)
+            expect(readdirSync(cwd)).toEqual([])
+        } finally {
+            rmSync(cwd, { recursive: true, force: true })
+        }
     })
 })

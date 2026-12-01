@@ -3,6 +3,7 @@
  * Author: Leo Khramov
  */
 
+import { spawnSync } from "node:child_process"
 import {
     chmodSync,
     closeSync,
@@ -22,6 +23,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { jest } from "@jest/globals"
 import {
     assertGeminiNotRunning,
@@ -581,4 +583,33 @@ describe("running gemini processes", () => {
     test("reads the real process list by default", () => {
         expect(Array.isArray(runningGeminiPids())).toBe(true)
     })
+})
+
+describe("merge-gemini-settings.mjs command line", () => {
+    test.each([[["--help"]], [["settings.json", "-h"]]])(
+        "%j prints usage and writes nothing",
+        (args) => {
+            const cwd = mkdtempSync(path.join(tmpdir(), "gemini-cli-"))
+            try {
+                const r = spawnSync(
+                    process.execPath,
+                    [
+                        fileURLToPath(
+                            new URL(
+                                "./merge-gemini-settings.mjs",
+                                import.meta.url
+                            )
+                        ),
+                        ...args,
+                    ],
+                    { cwd, encoding: "utf8" }
+                )
+                expect(r.status).toBe(1)
+                expect(r.stderr).toMatch(/^usage: /)
+                expect(readdirSync(cwd)).toEqual([])
+            } finally {
+                rmSync(cwd, { recursive: true, force: true })
+            }
+        }
+    )
 })

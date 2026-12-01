@@ -509,8 +509,10 @@ const isDirectInvocation = () => {
 /* istanbul ignore next */
 if (isDirectInvocation()) {
     try {
-        const [, , settingsPath, lockTarget, record] = process.argv
-        if (!settingsPath) {
+        const args = process.argv.slice(2)
+        const [settingsPath, lockTarget, record] = args
+        // No flags: `--help` would otherwise become a settings file.
+        if (!settingsPath || args.some((a) => a.startsWith("-"))) {
             process.stderr.write(
                 "usage: merge-gemini-settings.mjs <settingsPath> [lockTarget] [record]\n"
             )
