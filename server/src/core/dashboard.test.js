@@ -8,6 +8,7 @@ import {
     renderDashboard,
     createDashboardPageHandler,
     escapeHtml,
+    formatTimeLeft,
     __test__,
     DASHBOARD_API,
     reloadStamp,
@@ -1529,7 +1530,12 @@ describe("exclusions UI (v1.1)", () => {
                     branch: "main",
                     lastReviewedAt: 100,
                     exclusions: [
-                        { file: "a.js", message: "old issue", excludedAt: 7 },
+                        {
+                            file: "a.js",
+                            message: "old issue",
+                            excludedAt: 7,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
                     ],
                 },
             ],
@@ -1627,7 +1633,12 @@ describe("exclusions UI (v1.1)", () => {
                     branch: "main",
                     lastReviewedAt: 1,
                     exclusions: [
-                        { file: "x.js", message: "ax", excludedAt: 1 },
+                        {
+                            file: "x.js",
+                            message: "ax",
+                            excludedAt: 1,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
                     ],
                 },
                 {
@@ -1643,8 +1654,18 @@ describe("exclusions UI (v1.1)", () => {
                     branch: "main",
                     lastReviewedAt: 3,
                     exclusions: [
-                        { file: "y.js", message: "cy", excludedAt: 1 },
-                        { file: "z.js", message: "cz", excludedAt: 1 },
+                        {
+                            file: "y.js",
+                            message: "cy",
+                            excludedAt: 1,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
+                        {
+                            file: "z.js",
+                            message: "cz",
+                            excludedAt: 1,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
                     ],
                 },
             ],
@@ -1750,7 +1771,12 @@ describe("exclusions data island is parseable JSON (v1.1.1)", () => {
                     branch: "main",
                     lastReviewedAt: 1,
                     exclusions: [
-                        { file: "a.js", message: "noise", excludedAt: 7 },
+                        {
+                            file: "a.js",
+                            message: "noise",
+                            excludedAt: 7,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
                     ],
                 },
             ],
@@ -1762,7 +1788,12 @@ describe("exclusions data island is parseable JSON (v1.1.1)", () => {
         // decoding. The OLD output `&quot;...&quot;` would crash here.
         const parsed = JSON.parse(raw)
         expect(parsed["/r|main"]).toEqual([
-            { file: "a.js", message: "noise", excludedAt: 7 },
+            {
+                file: "a.js",
+                message: "noise",
+                excludedAt: 7,
+                expiresAt: Number.MAX_SAFE_INTEGER,
+            },
         ])
     })
 
@@ -1783,6 +1814,7 @@ describe("exclusions data island is parseable JSON (v1.1.1)", () => {
                             file: "evil.js",
                             message: "</script><script>alert(1)</script>",
                             excludedAt: 1,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
                         },
                     ],
                 },
@@ -2158,5 +2190,47 @@ describe("page script behaviour (fake DOM)", () => {
         expect(p.elements["framed-banner"].hidden).toBe(false)
         expect(p.controls.every((c) => c.disabled)).toBe(true)
         expect(boot().controls.every((c) => !c.disabled)).toBe(true)
+    })
+})
+
+describe("exclusion expiry in the dashboard", () => {
+    const HOUR = 60 * 60 * 1000
+    const DAY = 24 * HOUR
+
+    test("formatTimeLeft shows days and hours, hours, or under an hour", () => {
+        expect(formatTimeLeft(2 * DAY + 5 * HOUR + 10)).toBe("2d 5h left")
+        expect(formatTimeLeft(7 * HOUR)).toBe("7h left")
+        expect(formatTimeLeft(HOUR - 1)).toBe("<1h left")
+    })
+
+    test("expired entries are hidden; live ones show their time left", () => {
+        const now = 10 * DAY
+        const html = renderDashboard({
+            version: "x",
+            now,
+            contexts: [
+                {
+                    key: "/a|main",
+                    repoRoot: "/a",
+                    branch: "main",
+                    exclusions: [
+                        { file: "gone.js", message: "old", excludedAt: 0 },
+                        {
+                            file: "kept.js",
+                            message: "new",
+                            excludedAt: now - DAY,
+                        },
+                        { file: "x.js", message: "soon", expiresAt: now + 1 },
+                    ],
+                },
+            ],
+            records: [],
+        })
+        expect(html).toMatch(/id="exclusions-count" class="exc-count warn">2</)
+        expect(html).not.toContain("gone.js")
+        expect(html).toContain('<span class="exc-ttl">2d 0h left</span>')
+        expect(html).toContain('<span class="exc-ttl">&lt;1h left</span>')
+        expect(html).toContain("function ttlLabel(e)")
+        expect(html).toContain(`e.excludedAt + ${3 * DAY}`)
     })
 })

@@ -13,6 +13,11 @@
 // <details>/<summary> so no JS at all.
 
 import { REVIEWER_PRESETS } from "./provider.js"
+import {
+    EXCLUSION_TTL_MS,
+    activeExclusions,
+    exclusionExpiresAt,
+} from "./review/review.js"
 
 const STATUS_COLORS = {
     GOOD_TO_GO: "#4ade80",
@@ -856,7 +861,7 @@ export const renderReloadPanel = (shell, { maxWaitMinutes = 5 } = {}) => {
 // grouped by context (v1.1.11). Earlier this followed the Reset
 // selector and showed only one context's list, which silently hid
 // exclusions in every other context.
-export const renderExclusionsPanel = (contexts = []) => {
+export const renderExclusionsPanel = (contexts = [], now = Date.now()) => {
     const sorted = [...(contexts ?? [])].sort((a, b) =>
         String(a.key ?? "").localeCompare(String(b.key ?? ""))
     )
@@ -868,7 +873,7 @@ export const renderExclusionsPanel = (contexts = []) => {
         exclusionsByKey.set(c.key, list)
         totalCount += list.length
     }
-    const body = renderExclusionsBody(exclusionsByKey)
+    const body = renderExclusionsBody(exclusionsByKey, now)
     const dataIsland = JSON.stringify(
         Object.fromEntries(exclusionsByKey),
         null,
@@ -900,11 +905,19 @@ const escapeForScriptText = (s) =>
         .replace(/\u2028/g, "\\u2028")
         .replace(/\u2029/g, "\\u2029")
 
+// Mirrored by ttlLabel in the client script.
+export const formatTimeLeft = (ms) => {
+    const hours = Math.floor(ms / 3600000)
+    if (hours < 1) return "<1h left"
+    if (hours < 24) return `${hours}h left`
+    return `${Math.floor(hours / 24)}d ${hours % 24}h left`
+}
+
 // Renders the inner body across every context that has at least one
 // exclusion. Empty contexts are skipped so the panel doesn't fill up
 // with "no exclusions" placeholders. `exclusionsByKey` is a Map (or
 // plain object via Object.entries) of contextKey -> entry[].
-const renderExclusionsBody = (exclusionsByKey) => {
+const renderExclusionsBody = (exclusionsByKey, now = Date.now()) => {
     const entries =
         exclusionsByKey instanceof Map
             ? [...exclusionsByKey.entries()]
@@ -931,6 +944,9 @@ const renderExclusionsBody = (exclusionsByKey) => {
                         `data-action="remove">Include</button>` +
                         `<code class="exc-file">${file}</code>` +
                         `<span class="exc-msg">${msg}</span>` +
+                        `<span class="exc-ttl">${escapeHtml(
+                            formatTimeLeft(exclusionExpiresAt(e) - now)
+                        )}</span>` +
                         `</div>`
                     )
                 })
@@ -1433,6 +1449,8 @@ section.compact > h2 { margin-bottom: 8px; }
 .exc-row .exc-file { font-family: ui-monospace, SFMono-Regular, Menlo,
   monospace; font-size: 11px; color: var(--muted); }
 .exc-row .exc-msg { flex: 1 1 auto; }
+.exc-row .exc-ttl { flex: 0 0 auto; white-space: nowrap; font-size: 11px;
+  color: var(--muted); }
 .exclusions .empty { color: var(--muted); font-size: 12px;
   font-style: italic; }
 @media (max-width: 720px) {
@@ -1534,7 +1552,13 @@ export const renderDashboard = ({
     shell = null,
     csrfToken = "",
     maxWaitMinutes = 5,
+    now = Date.now(),
 } = {}) => {
+    // Expired exclusions may still sit in state until the context's next
+    // review or mutation; the dashboard never shows them.
+    contexts = (contexts ?? []).map((c) =>
+        c ? { ...c, exclusions: activeExclusions(c.exclusions, now) } : c
+    )
     // Assign a stable id per record so chart bars can deep-link to the
     // matching row in the reviews table. Index is the position in the
     // newest-first list — chart reverses for display, but the id is
@@ -1624,7 +1648,7 @@ export const renderDashboard = ({
   </div>
   ${renderControls(config?.provider, contexts)}
   ${renderReloadPanel(shell, { maxWaitMinutes })}
-  ${renderExclusionsPanel(contexts)}
+  ${renderExclusionsPanel(contexts, now)}
 </section>
 
 <section aria-label="charts">
@@ -2115,8 +2139,17 @@ export const renderDashboard = ({
       'data-action="remove">Include</button>' +
       '<code class="exc-file">' + esc(e.file) + '</code>' +
       '<span class="exc-msg">' + esc(e.message) + '</span>' +
+      '<span class="exc-ttl">' + ttlLabel(e) + '</span>' +
       '</div>'
     );
+  }
+  function ttlLabel(e) {
+    var exp = typeof e.expiresAt === "number" ? e.expiresAt
+      : typeof e.excludedAt === "number" ? e.excludedAt + ${EXCLUSION_TTL_MS} : 0;
+    var hours = Math.floor((exp - Date.now()) / 3600000);
+    if (hours < 1) return "&lt;1h left";
+    if (hours < 24) return hours + "h left";
+    return Math.floor(hours / 24) + "d " + (hours % 24) + "h left";
   }
   function renderAllExclusions() {
     var body = document.getElementById("exclusions-body");

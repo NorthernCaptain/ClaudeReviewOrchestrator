@@ -312,6 +312,19 @@ const computeBlocking = (findings, blockingSeverities) => {
 // edits the code, and an exclusion should survive that.
 export const exclusionMatchKey = (file, message) => `${file}\n${message}`
 
+// Exclusions are temporary (core/exclusions.js adds them).
+export const EXCLUSION_TTL_MS = 3 * 24 * 60 * 60 * 1000
+
+// Entries written before the TTL carry only excludedAt.
+export const exclusionExpiresAt = (e) => {
+    if (Number.isFinite(e?.expiresAt)) return e.expiresAt
+    if (Number.isFinite(e?.excludedAt)) return e.excludedAt + EXCLUSION_TTL_MS
+    return 0
+}
+
+export const activeExclusions = (list, nowMs) =>
+    Array.isArray(list) ? list.filter((e) => exclusionExpiresAt(e) > nowMs) : []
+
 // Drop findings whose (file, message) match any user exclusion. Used
 // both when saving priorFindings (so NO_PROGRESS doesn't fire on
 // excluded items) and when exposing the cached list to clients.
@@ -700,9 +713,12 @@ export const handleReview = async ({
     let snapshotExclusions = []
     const saveContext = (key, writes) => {
         const fresh = store.peek ? store.peek(key) : null
-        const freshExclusions = Array.isArray(fresh?.exclusions)
-            ? fresh.exclusions
-            : (writes.exclusions ?? [])
+        const freshExclusions = activeExclusions(
+            Array.isArray(fresh?.exclusions)
+                ? fresh.exclusions
+                : (writes.exclusions ?? []),
+            now()
+        )
         const out = { ...writes, exclusions: freshExclusions }
         // Links (linked.js) are written by change notifications and MCP
         // calls while this review runs; the snapshot it started from must
@@ -848,7 +864,26 @@ export const handleReview = async ({
             )
         }
         const trigger = body?.trigger ?? "manual"
-        const state = store.get(context)
+        let state = store.get(context)
+        // Expired exclusions leave the list as an Include click would,
+        // dropping the cached verdict that may hide their findings.
+        const storedExclusions = Array.isArray(state.exclusions)
+            ? state.exclusions
+            : []
+        const unexpired = activeExclusions(storedExclusions, now())
+        if (unexpired.length !== storedExclusions.length) {
+            const writes = {
+                exclusions: unexpired,
+                dirtySinceLastReview: true,
+                lastBaseline: null,
+            }
+            store.save(context.key, writes)
+            state = { ...state, ...writes }
+            log.info(
+                { expired: storedExclusions.length - unexpired.length },
+                "expired exclusions removed"
+            )
+        }
         // Snapshot exclusions for saveContext's mid-run-drift check.
         snapshotExclusions = Array.isArray(state.exclusions)
             ? state.exclusions
@@ -1560,8 +1595,10 @@ export const handleReview = async ({
         // the user has decided NOW — not what they thought 3 minutes
         // ago. The `saveContext` wrapper applies the same fresh list
         // to the persisted nextState below.
-        const liveExclusions =
-            store.peek?.(context.key)?.exclusions ?? state.exclusions ?? []
+        const liveExclusions = activeExclusions(
+            store.peek?.(context.key)?.exclusions ?? state.exclusions ?? [],
+            now()
+        )
         const kept = filterByExclusions(keptAll, liveExclusions)
         const blockingFindings = computeBlocking(
             kept,

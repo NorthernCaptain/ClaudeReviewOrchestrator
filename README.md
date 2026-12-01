@@ -1315,6 +1315,13 @@ sections; it never reloads itself. Three panels:
   ESCALATEs, which render an inline reason); the **Failed** quick-view duplicates
   just the failures with full stderr/argv/schema-error detail. Section
   headings: "failed · N" in the same red as the ESCALATE bars.
+- **Excluded findings:** each finding row has an **Exclude** button. An
+  exclusion is keyed on (file, message) per repo+branch and lasts three
+  days (`EXCLUSION_TTL_MS` in `core/review/review.js`); the panel lists the
+  live ones with the time left and an **Include** button. Expired entries
+  disappear from the panel at once and leave the stored list at the
+  context's next review or exclusion change, which also drops the cached
+  verdict so the finding they covered can come back.
 
 XSS-safe: every dynamic field passes through an `escapeHtml` helper.
 

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createStateStore } from "../state.js"
 import { handleExclusionMutation } from "./exclusions.js"
+import { EXCLUSION_TTL_MS } from "./review/review.js"
 
 const makeStore = () => {
     const dir = mkdtempSync(path.join(tmpdir(), "excl-store-"))
@@ -122,13 +123,25 @@ describe("handleExclusionMutation — add", () => {
         })
         expect(r.httpStatus).toBe(200)
         expect(r.body.exclusions).toEqual([
-            { file: "a.js", message: "noise", excludedAt: 12345 },
+            {
+                file: "a.js",
+                message: "noise",
+                excludedAt: 12345,
+                expiresAt: 12345 + EXCLUSION_TTL_MS,
+            },
         ])
     })
 
     test("is idempotent — adding the same (file, message) twice is a no-op", () => {
         seed(store, {
-            exclusions: [{ file: "a", message: "m", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a",
+                    message: "m",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         const r = handleExclusionMutation({
             body: {
@@ -194,8 +207,18 @@ describe("handleExclusionMutation — remove", () => {
     test("removes a matching entry", () => {
         seed(store, {
             exclusions: [
-                { file: "a", message: "m", excludedAt: 1 },
-                { file: "b", message: "n", excludedAt: 2 },
+                {
+                    file: "a",
+                    message: "m",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+                {
+                    file: "b",
+                    message: "n",
+                    excludedAt: 2,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
             ],
         })
         const r = handleExclusionMutation({
@@ -209,13 +232,25 @@ describe("handleExclusionMutation — remove", () => {
         })
         expect(r.httpStatus).toBe(200)
         expect(r.body.exclusions).toEqual([
-            { file: "b", message: "n", excludedAt: 2 },
+            {
+                file: "b",
+                message: "n",
+                excludedAt: 2,
+                expiresAt: Number.MAX_SAFE_INTEGER,
+            },
         ])
     })
 
     test("is idempotent — removing a non-existent entry returns the current list unchanged", () => {
         seed(store, {
-            exclusions: [{ file: "a", message: "m", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a",
+                    message: "m",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         const r = handleExclusionMutation({
             body: {
@@ -235,7 +270,14 @@ describe("handleExclusionMutation — remove", () => {
         // shouldn't re-introduce the finding into the cache.
         seed(store, {
             priorFindings: [{ file: "b.js", message: "real", line: 1 }],
-            exclusions: [{ file: "a", message: "m", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a",
+                    message: "m",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         handleExclusionMutation({
             body: {
@@ -307,7 +349,14 @@ describe("handleExclusionMutation — review cache invalidation (v1.1.5)", () =>
             lastResultStatus: "GOOD_TO_GO",
             lastBaseline: { progressHash: "p", reviewConfigHash: "c" },
             dirtySinceLastReview: false,
-            exclusions: [{ file: "a.js", message: "noise", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a.js",
+                    message: "noise",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         handleExclusionMutation({
             body: {
@@ -338,7 +387,14 @@ describe("handleExclusionMutation — review cache invalidation (v1.1.5)", () =>
             lastResultStatus: "GOOD_TO_GO",
             lastBaseline: { progressHash: "p", reviewConfigHash: "c" },
             dirtySinceLastReview: false,
-            exclusions: [{ file: "a", message: "m", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a",
+                    message: "m",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         handleExclusionMutation({
             body: {
@@ -389,6 +445,73 @@ describe("handleExclusionMutation — review cache invalidation (v1.1.5)", () =>
         expect(after.lastBaseline).toEqual({
             progressHash: "p",
             reviewConfigHash: "c",
+        })
+    })
+})
+
+describe("exclusion expiry (3-day TTL)", () => {
+    const DAY = 24 * 60 * 60 * 1000
+
+    describe("mutations", () => {
+        let store
+        beforeEach(() => {
+            store = makeStore()
+        })
+        afterEach(() => cleanup(store))
+
+        const ctxKey = { key: "/r|main", repoRoot: "/r", branch: "main" }
+        const cached = {
+            lastBaseline: { progressHash: "p", reviewConfigHash: "c" },
+            dirtySinceLastReview: false,
+        }
+
+        test("any mutation drops expired entries and invalidates the cache", () => {
+            seed(store, {
+                exclusions: [
+                    { file: "old", message: "m", excludedAt: 0 },
+                    { file: "new", message: "n", excludedAt: 2 * DAY },
+                ],
+                extra: cached,
+            })
+            const r = handleExclusionMutation({
+                body: {
+                    contextKey: "/r|main",
+                    action: "remove",
+                    file: "not-there",
+                    message: "x",
+                },
+                store,
+                now: () => 4 * DAY,
+            })
+            expect(r.body.exclusions.map((e) => e.file)).toEqual(["new"])
+            const after = store.get(ctxKey)
+            expect(after.exclusions.map((e) => e.file)).toEqual(["new"])
+            expect(after.dirtySinceLastReview).toBe(true)
+            expect(after.lastBaseline).toBeNull()
+        })
+
+        test("re-adding an expired entry starts a fresh three days", () => {
+            seed(store, {
+                exclusions: [{ file: "a", message: "m", excludedAt: 0 }],
+            })
+            const r = handleExclusionMutation({
+                body: {
+                    contextKey: "/r|main",
+                    action: "add",
+                    file: "a",
+                    message: "m",
+                },
+                store,
+                now: () => 5 * DAY,
+            })
+            expect(r.body.exclusions).toEqual([
+                {
+                    file: "a",
+                    message: "m",
+                    excludedAt: 5 * DAY,
+                    expiresAt: 8 * DAY,
+                },
+            ])
         })
     })
 })
