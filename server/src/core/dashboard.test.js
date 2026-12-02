@@ -15,6 +15,7 @@ import {
     renderReloadPanel,
     renderVersions,
 } from "./dashboard.js"
+import { exclusionExpiresAt } from "./review/review.js"
 
 const {
     fmtMs,
@@ -2230,7 +2231,30 @@ describe("exclusion expiry in the dashboard", () => {
         expect(html).not.toContain("gone.js")
         expect(html).toContain('<span class="exc-ttl">2d 0h left</span>')
         expect(html).toContain('<span class="exc-ttl">&lt;1h left</span>')
-        expect(html).toContain("function ttlLabel(e)")
-        expect(html).toContain(`e.excludedAt + ${3 * DAY}`)
+        expect(html).toContain("esc(ttlLabel(e, Date.now()))")
+    })
+
+    test("the client ttlLabel matches the server label for the same entries", () => {
+        const html = renderDashboard({ version: "x", records: [] })
+        const src = html.match(/function ttlLabel\(e, now\) \{[\s\S]*?\n {2}\}/)
+        expect(src).not.toBeNull()
+        const ttlLabel = new Function(`return ${src[0]}`)()
+        const now = 10 * DAY
+        const entries = [
+            { excludedAt: now - DAY },
+            { excludedAt: now - 3 * DAY + 5 * HOUR },
+            { expiresAt: now + 30 * 60 * 1000 },
+            { expiresAt: now + 3 * DAY, excludedAt: 0 },
+            { expiresAt: Infinity, excludedAt: now },
+            { expiresAt: NaN, excludedAt: now - 2 * DAY },
+            { expiresAt: "soon", excludedAt: "now" },
+            {},
+            null,
+        ]
+        for (const e of entries) {
+            expect(ttlLabel(e, now)).toBe(
+                formatTimeLeft(exclusionExpiresAt(e) - now)
+            )
+        }
     })
 })

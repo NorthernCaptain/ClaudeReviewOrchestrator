@@ -2139,15 +2139,17 @@ export const renderDashboard = ({
       'data-action="remove">Include</button>' +
       '<code class="exc-file">' + esc(e.file) + '</code>' +
       '<span class="exc-msg">' + esc(e.message) + '</span>' +
-      '<span class="exc-ttl">' + ttlLabel(e) + '</span>' +
+      '<span class="exc-ttl">' + esc(ttlLabel(e, Date.now())) + '</span>' +
       '</div>'
     );
   }
-  function ttlLabel(e) {
-    var exp = typeof e.expiresAt === "number" ? e.expiresAt
-      : typeof e.excludedAt === "number" ? e.excludedAt + ${EXCLUSION_TTL_MS} : 0;
-    var hours = Math.floor((exp - Date.now()) / 3600000);
-    if (hours < 1) return "&lt;1h left";
+  // Same result as formatTimeLeft(exclusionExpiresAt(e) - now); the
+  // dashboard tests run both on the same entries.
+  function ttlLabel(e, now) {
+    var exp = Number.isFinite(e && e.expiresAt) ? e.expiresAt
+      : Number.isFinite(e && e.excludedAt) ? e.excludedAt + ${EXCLUSION_TTL_MS} : 0;
+    var hours = Math.floor((exp - now) / 3600000);
+    if (hours < 1) return "<1h left";
     if (hours < 24) return hours + "h left";
     return Math.floor(hours / 24) + "d " + (hours % 24) + "h left";
   }
