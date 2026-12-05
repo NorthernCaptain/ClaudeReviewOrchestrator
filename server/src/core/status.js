@@ -61,6 +61,16 @@ const redactConfig = (config) => {
                             extraArgs: config.reviewer.gemini.extraArgs,
                         }
                       : null,
+                  opencode: config.reviewer.opencode
+                      ? {
+                            binary: config.reviewer.opencode.binary,
+                            model: config.reviewer.opencode.model,
+                            effort: config.reviewer.opencode.effort ?? null,
+                            timeoutSeconds:
+                                config.reviewer.opencode.timeoutSeconds,
+                            extraArgs: config.reviewer.opencode.extraArgs,
+                        }
+                      : null,
               }
             : null,
         limits: config.limits,
@@ -166,11 +176,7 @@ export const handleStatus = ({
 export const summarizeConfig = (config, version = null) => {
     const provider = config?.reviewer?.provider ?? "codex"
     const providerCfg =
-        provider === "claude" || provider === "klaude"
-            ? config?.reviewer?.[provider]
-            : provider === "gemini"
-              ? config?.reviewer?.gemini
-              : config?.codex
+        provider === "codex" ? config?.codex : config?.reviewer?.[provider]
     const effortOrMode =
         provider === "codex"
             ? (providerCfg?.reasoningEffort ?? null)

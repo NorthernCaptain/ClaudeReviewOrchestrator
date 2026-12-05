@@ -70,7 +70,7 @@ export const MAX_FETCH_TIMEOUT_MS = 1_740_000 // 29 min
 // Precedence:
 //   1. hook.fetchTimeoutSeconds (when set to a positive integer) — pin
 //      the hook timeout independent of the reviewer.
-//   2. Auto-derived: max(reviewer.{claude,klaude,gemini}.timeoutSeconds,
+//   2. Auto-derived: max(reviewer.{claude,klaude,gemini,opencode}.timeoutSeconds,
 //      limits.codexTimeoutSeconds) + AUTO_BUFFER_MS — one knob (the
 //      reviewer timeout) controls both. The buffer covers the time the
 //      server needs to kill a runaway subprocess and serialize the
@@ -88,10 +88,15 @@ export const resolveFetchTimeoutMs = (parsed) => {
         const claudeSec = parsed?.reviewer?.claude?.timeoutSeconds
         const klaudeSec = parsed?.reviewer?.klaude?.timeoutSeconds
         const geminiSec = parsed?.reviewer?.gemini?.timeoutSeconds
+        const opencodeSec = parsed?.reviewer?.opencode?.timeoutSeconds
         const codexSec = parsed?.limits?.codexTimeoutSeconds
-        const candidates = [claudeSec, klaudeSec, geminiSec, codexSec].filter(
-            (v) => Number.isInteger(v) && v > 0
-        )
+        const candidates = [
+            claudeSec,
+            klaudeSec,
+            geminiSec,
+            opencodeSec,
+            codexSec,
+        ].filter((v) => Number.isInteger(v) && v > 0)
         ms =
             candidates.length === 0
                 ? DEFAULT_TIMEOUT_MS

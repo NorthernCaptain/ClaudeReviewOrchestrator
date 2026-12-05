@@ -129,6 +129,28 @@ describe("handleSetReviewerPreset", () => {
         ])
     })
 
+    test("opencode: neon at xhigh, high, medium and muse ember at high", async () => {
+        expect(REVIEWER_PRESETS.opencode.map((p) => p.id)).toEqual([
+            "opencode/gemini-4-neon:xhigh",
+            "opencode/gemini-4-neon:high",
+            "opencode/gemini-4-neon:medium",
+            "opencode/muse-ember-1.0:high",
+        ])
+        expect(VALID_PROVIDERS).toContain("opencode")
+        const tx = fakeTransaction()
+        await handleSetReviewerPreset({
+            body: { preset: "opencode/muse-ember-1.0:high" },
+            config: { reviewer: { provider: "opencode" } },
+            configTransaction: tx,
+        })
+        expect(tx.calls).toEqual([
+            [
+                [["reviewer", "opencode", "model"], "opencode/muse-ember-1.0"],
+                [["reviewer", "opencode", "effort"], "high"],
+            ],
+        ])
+    })
+
     test("klaude: offers the claude presets and commits to reviewer.klaude", async () => {
         expect(REVIEWER_PRESETS.klaude).toEqual(REVIEWER_PRESETS.claude)
         const tx = fakeTransaction()

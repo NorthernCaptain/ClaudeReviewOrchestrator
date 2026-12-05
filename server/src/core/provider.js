@@ -15,8 +15,25 @@
 
 import { commitConfigChange, configChangeBody } from "./config.js"
 import { GEMINI_EFFORTS } from "./review/gemini.js"
+import { OPENCODE_EFFORTS } from "./review/opencode.js"
 
-export const VALID_PROVIDERS = ["codex", "claude", "klaude", "gemini"]
+export const VALID_PROVIDERS = [
+    "codex",
+    "claude",
+    "klaude",
+    "gemini",
+    "opencode",
+]
+
+// One preset per model and effort, in the table's order.
+const effortPresets = (table) =>
+    Object.entries(table).flatMap(([model, efforts]) =>
+        efforts.map((effort) => ({
+            id: `${model}:${effort}`,
+            model,
+            effortOrMode: effort,
+        }))
+    )
 
 // Claude CLI models and efforts, shared by claude and klaude.
 const CLAUDE_PRESETS = [
@@ -114,7 +131,8 @@ const CLAUDE_PRESETS = [
 
 // Curated, CLI-compatible reviewer choices for the dashboard, newest
 // generation first. Gemini's come from GEMINI_EFFORTS, the models and
-// thinking levels install.sh writes aliases for.
+// thinking levels install.sh writes aliases for; opencode's from
+// OPENCODE_EFFORTS.
 export const REVIEWER_PRESETS = {
     codex: [
         {
@@ -181,13 +199,8 @@ export const REVIEWER_PRESETS = {
     claude: CLAUDE_PRESETS,
     // The second Claude account runs the same models.
     klaude: CLAUDE_PRESETS,
-    gemini: Object.entries(GEMINI_EFFORTS).flatMap(([model, efforts]) =>
-        efforts.map((effort) => ({
-            id: `${model}:${effort}`,
-            model,
-            effortOrMode: effort,
-        }))
-    ),
+    gemini: effortPresets(GEMINI_EFFORTS),
+    opencode: effortPresets(OPENCODE_EFFORTS),
 }
 
 export const handleSetReviewerPreset = async ({

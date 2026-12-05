@@ -185,6 +185,15 @@ describe("resolveFetchTimeoutMs", () => {
         ).toBe(960_000)
     })
 
+    test("counts reviewer.opencode.timeoutSeconds too", () => {
+        expect(
+            resolveFetchTimeoutMs({
+                reviewer: { opencode: { timeoutSeconds: 1100 } },
+                limits: { codexTimeoutSeconds: 400 },
+            })
+        ).toBe(1_160_000)
+    })
+
     test("counts reviewer.klaude.timeoutSeconds too", () => {
         expect(
             resolveFetchTimeoutMs({

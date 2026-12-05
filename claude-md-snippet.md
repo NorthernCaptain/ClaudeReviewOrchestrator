@@ -19,7 +19,7 @@ this session** (the absolute path you'd see from `pwd`). The server uses
     (MAX_BLOCKS, MAX_CODEX_ROUNDS) for this one call. Use it when the
     user explicitly asks for a re-review or when you've changed
     review-relevant config (`.review-orchestrator.json`, ignore paths).
-  - `provider: "codex" | "claude" | "klaude" | "gemini"` overrides the
+  - `provider: "codex" | "claude" | "klaude" | "gemini" | "opencode"` overrides the
     configured reviewer for this one call. The next review reverts to the
     server default.
 - `reset_review_context({ cwd })` — clear the retry counter and
@@ -84,7 +84,7 @@ this session** (the absolute path you'd see from `pwd`). The server uses
   actually changed?" short-circuit is fast and accurate. No special
   handling required from the assistant; it's transparent.
 - Convenience scripts (in this repo's `scripts/`):
-  - `setprovider.sh <codex|claude|klaude|gemini>` — server-wide switch.
+  - `setprovider.sh <codex|claude|klaude|gemini|opencode>` — server-wide switch.
   - `reset-review.sh [path]` — clear loop counters for a repo+branch.
   - `replay-review.sh` — re-fire the last hook payload at the server
     for debugging.

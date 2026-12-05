@@ -92,6 +92,40 @@ describe("ConfigSchema", () => {
         })
         expect(r.reviewer.provider).toBe("claude")
     })
+    test("reviewer.opencode defaults to Zen gemini-4-neon at high", () => {
+        const r = ConfigSchema.parse({
+            authToken: "x",
+            reviewer: { provider: "opencode" },
+        })
+        expect(r.reviewer.provider).toBe("opencode")
+        expect(r.reviewer.opencode).toEqual({
+            binary: "opencode",
+            model: "opencode/gemini-4-neon",
+            effort: "high",
+            timeoutSeconds: 600,
+            extraArgs: [],
+        })
+    })
+
+    test("reviewer.opencode checks efforts only for the models it lists", () => {
+        const parse = (opencode) =>
+            ConfigSchema.safeParse({ authToken: "x", reviewer: { opencode } })
+        expect(
+            parse({ model: "opencode/muse-ember-1.0", effort: "xhigh" }).error
+                .issues[0].message
+        ).toBe("opencode/muse-ember-1.0 takes effort high or null")
+        expect(
+            parse({ model: "opencode/muse-ember-1.0", effort: null }).success
+        ).toBe(true)
+        expect(
+            parse({ model: "google/gemini-4-neon", effort: "low" }).success
+        ).toBe(true)
+        expect(parse({ model: "gemini-4-neon" }).success).toBe(false)
+        expect(parse({ model: "opencode/x#high" }).success).toBe(false)
+        expect(parse({ effort: "High!" }).success).toBe(false)
+        expect(parse({ timeoutSeconds: 99999 }).success).toBe(false)
+    })
+
     test("accepts reviewer.provider=klaude with the claude knobs and its own binary", () => {
         const r = ConfigSchema.parse({
             authToken: "x",

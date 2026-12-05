@@ -19,7 +19,7 @@ this session** (the absolute path you'd see from `pwd`). The server uses
     (MAX_BLOCKS, MAX_CODEX_ROUNDS) for this one call. Use it when the
     user explicitly asks for a re-review or when you've changed
     review-relevant config (`.review-orchestrator.json`, ignore paths).
-  - `provider: "codex" | "claude" | "klaude" | "gemini"` overrides the
+  - `provider: "codex" | "claude" | "klaude" | "gemini" | "opencode"` overrides the
     configured reviewer for this one call. The next review reverts to the
     server default.
 - `reset_review_context({ cwd })` — clear the retry counter and

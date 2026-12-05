@@ -111,7 +111,28 @@ describe("redactConfig", () => {
         }
         const r = redactConfig(cfg)
         expect(r.reviewer.gemini).toBeNull()
+        expect(r.reviewer.opencode).toBeNull()
         expect(r.reviewer.claude).not.toBeNull()
+    })
+
+    test("surfaces the opencode reviewer block", () => {
+        const opencode = {
+            binary: "opencode",
+            model: "opencode/gemini-4-neon",
+            effort: null,
+            timeoutSeconds: 600,
+            extraArgs: ["--thinking"],
+        }
+        const r = redactConfig({
+            ...minimalConfig(),
+            reviewer: { provider: "opencode", opencode },
+        })
+        expect(r.reviewer.opencode).toEqual(opencode)
+        const noEffort = redactConfig({
+            ...minimalConfig(),
+            reviewer: { provider: "opencode", opencode: { model: "m/x" } },
+        })
+        expect(noEffort.reviewer.opencode.effort).toBeNull()
     })
 })
 
@@ -310,6 +331,29 @@ describe("summarizeConfig", () => {
         expect(s.effortOrMode).toBe("medium")
         // claude's timeoutSeconds wins over the codex fallback.
         expect(s.reviewerTimeoutSeconds).toBe(600)
+    })
+
+    test("summarizeConfig picks the opencode sub-config", () => {
+        const s = summarizeConfig(
+            {
+                reviewer: {
+                    provider: "opencode",
+                    opencode: {
+                        model: "opencode/gemini-4-neon",
+                        effort: "xhigh",
+                        timeoutSeconds: 900,
+                    },
+                },
+                limits: { codexTimeoutSeconds: 240 },
+            },
+            "0.1.0"
+        )
+        expect(s).toMatchObject({
+            provider: "opencode",
+            model: "opencode/gemini-4-neon",
+            effortOrMode: "xhigh",
+            reviewerTimeoutSeconds: 900,
+        })
     })
 
     test("summarizeConfig picks the klaude sub-config", () => {

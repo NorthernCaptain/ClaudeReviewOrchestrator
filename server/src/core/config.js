@@ -12,6 +12,7 @@ import {
     geminiEffortsOf,
     hasGeminiEffort,
 } from "./review/gemini.js"
+import { opencodeEffortsOf } from "./review/opencode.js"
 
 const DEFAULT_IGNORE_PATHS = [
     "**/node_modules/**",
@@ -30,7 +31,7 @@ const DEFAULT_IGNORE_PATHS = [
 
 const Severity = z.enum(["blocker", "major", "minor", "nit"])
 
-// Hard cap on any reviewer-run timeout (codex / claude / klaude / gemini), in
+// Hard cap on any reviewer-run timeout (every provider), in
 // seconds. The Stop hook waits reviewer + 60s for the server and is
 // itself clamped to a fixed ceiling (hooks/stop-review.mjs
 // MAX_FETCH_TIMEOUT_MS = 1_740_000ms = 1740s), above which the
@@ -114,13 +115,13 @@ const ConfigSchema = z
             .default({}),
         // Reviewer provider selector. Defaults to "codex" for
         // backwards-compatibility with installs predating this block;
-        // flip to "claude", "klaude" or "gemini" to use the respective CLI
+        // flip to "claude", "klaude", "gemini" or "opencode" to use the CLI
         // adapter. Provider-specific knobs live under their own
         // sub-keys.
         reviewer: z
             .object({
                 provider: z
-                    .enum(["codex", "claude", "klaude", "gemini"])
+                    .enum(["codex", "claude", "klaude", "gemini", "opencode"])
                     .default("codex"),
                 // The review rules (Markdown) every reviewer gets. null
                 // uses the copy bundled with the core
@@ -181,6 +182,51 @@ const ConfigSchema = z
                                 message: efforts
                                     ? `${g.model} takes effort ${efforts.join(", ")} or null`
                                     : `${g.model} has no review efforts; use null or one of: ${Object.keys(GEMINI_EFFORTS).join(", ")}`,
+                            })
+                        }
+                    })
+                    .default({}),
+                // `opencode run` with the read-only agent in
+                // review/opencode.js. An `opencode/` model bills the
+                // OpenCode (Zen) account the CLI is signed in to.
+                opencode: z
+                    .object({
+                        binary: z.string().default("opencode"),
+                        model: z
+                            .string()
+                            .regex(
+                                /^[^/\s#]+\/[^\s#]+$/,
+                                "must be provider/model"
+                            )
+                            .default("opencode/gemini-4-neon"),
+                        // The model's reasoning variant (`-m model#variant`);
+                        // null runs its default.
+                        effort: z
+                            .string()
+                            .regex(/^[a-z0-9-]+$/)
+                            .nullable()
+                            .default("high"),
+                        timeoutSeconds: z
+                            .number()
+                            .int()
+                            .min(1)
+                            .max(MAX_REVIEWER_TIMEOUT_SECONDS)
+                            .default(600),
+                        extraArgs: z.array(z.string()).default([]),
+                    })
+                    .superRefine((o, ctx) => {
+                        // Checked only for the models OPENCODE_EFFORTS lists;
+                        // another model's variants are opencode's to judge.
+                        const efforts = opencodeEffortsOf(o.model)
+                        if (
+                            o.effort &&
+                            efforts &&
+                            !efforts.includes(o.effort)
+                        ) {
+                            ctx.addIssue({
+                                code: z.ZodIssueCode.custom,
+                                path: ["effort"],
+                                message: `${o.model} takes effort ${efforts.join(", ")} or null`,
                             })
                         }
                     })

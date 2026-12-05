@@ -33,6 +33,7 @@ export const REVIEWER_TOOLS = Object.freeze({
     claude: (config) => config?.reviewer?.claude?.binary ?? "claude",
     klaude: (config) => config?.reviewer?.klaude?.binary ?? "klaude",
     gemini: (config) => config?.reviewer?.gemini?.binary ?? "gemini",
+    opencode: (config) => config?.reviewer?.opencode?.binary ?? "opencode",
 })
 
 export const isGitTimeout = (err) => err?.code === "GIT_TIMEOUT"

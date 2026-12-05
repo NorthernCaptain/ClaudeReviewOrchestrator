@@ -819,7 +819,7 @@ Tools the MCP server advertises (v1.0):
 
 - `request_review` — input
   `{ cwd: string, scope?: "uncommitted", extra_instructions?: string,
-  force?: boolean, provider?: "codex" | "claude" | "klaude" | "gemini" }`,
+  force?: boolean, provider?: "codex" | "claude" | "klaude" | "gemini" | "opencode" }`,
   returns review result. `force: true` bypasses cache + safety caps;
   `provider` is a one-shot reviewer override.
 - `reset_review_context` — input `{ cwd: string }`, returns `{ ok: true }`.
@@ -1014,6 +1014,7 @@ The reviewer is pluggable. `config.reviewer.provider` picks one of:
 | `claude` | `claude` | `--json-schema <sanitized inline>` (best-effort) | OAuth keychain via `claude login`, or `ANTHROPIC_API_KEY` | Salvage parser handles prose lead-ins; status re-derived from findings. |
 | `klaude` | `klaude` | same as `claude` | The second account's login (the wrapper sets its own `CLAUDE_CONFIG_DIR`) | The Claude adapter with its own `reviewer.klaude` block and the same dashboard presets, so a second Claude account can review when the first one is rate-limited. `klaude` must be on the server's `PATH`, or set `reviewer.klaude.binary` to its absolute path. |
 | `gemini` | `gemini` | none (prompt-only contract)      | `GEMINI_API_KEY` env, or `gemini auth login` (OAuth) | The dashboard offers `gemini-4-hydrogen` and `gemini-4-carbon` with three efforts each (see *Gemini efforts*); status coercion required. |
+| `opencode` | `opencode` | none (prompt-only contract) | The OpenCode login (`opencode auth`); an `opencode/` model bills that OpenCode (Zen) account | Runs `opencode run --standalone` as a read-only agent. The dashboard offers `opencode/gemini-4-neon` at `xhigh`, `high`, `medium` and `opencode/muse-ember-1.0` at `high` (see *opencode reviewer*). |
 
 #### Gemini efforts
 
@@ -1080,6 +1081,37 @@ the model by name at its default thinking level.
   release knows; CLI 0.68.0 doesn't know the gemini-4 models, so name
   them.
 
+#### opencode reviewer
+
+A review runs `opencode run --standalone --archived --agent
+review-orchestrator --format json -m <model>#<effort>` in the repo, with
+the prompt on stdin and the output contract as the message.
+
+- **Read-only agent.** `OPENCODE_CONFIG_CONTENT` defines the
+  `review-orchestrator` agent as an allowlist: `"*": "deny"` first, then
+  only `read`, `grep` and `glob` allowed. opencode drops denied tools from
+  the model's tool list, so the shell, edits, web access, subagents,
+  skills, files outside the repo and any MCP servers in the user's global
+  opencode config are all out of reach (a denylist missed `execute` and
+  `skill`). `OPENCODE_DISABLE_PROJECT_CONFIG=1` keeps
+  a reviewed repo's own `opencode.json` from changing that agent, and
+  `snapshot: false` skips opencode's working-tree snapshots.
+- **`--standalone`.** Without it the run joins opencode's shared background
+  service, which never sees the run's config, so the agent wouldn't exist.
+- **Efforts.** `-m model#variant` picks the reasoning variant.
+  `OPENCODE_EFFORTS` (`server/src/core/review/opencode.js`) lists the
+  dashboard's models and the variants opencode v2.4.4 accepted for them:
+  `opencode/gemini-4-neon` `xhigh|high|medium`, `opencode/muse-ember-1.0`
+  `high`. Config validation checks the effort only for those models; any
+  other `provider/model` and variant goes to opencode as written.
+- **Billing.** An `opencode/` model is served by OpenCode Zen and billed to
+  the account `opencode auth login` stored. A `google/` or `openai/`
+  model would use that provider's key from the server's environment
+  instead.
+- **Output.** The run prints one JSON event per line. The reply is the last
+  `text` part; an `error` event (an expired key, an unknown variant)
+  becomes `ESCALATE` with opencode's message.
+
 Each adapter implements the same `runAndParse({repoRoot, prompt, config})`
 contract and returns `{status, findings, raw, salvaged?}`. The schema
 ([`server/src/core/review/codex-output.schema.json`](./server/src/core/review/codex-output.schema.json))
@@ -1131,7 +1163,7 @@ in-memory switch still succeeds and `persisted` is `false`. Convenience
 wrapper:
 
 ```bash
-scripts/setprovider.sh gemini     # or claude / klaude / codex
+scripts/setprovider.sh gemini     # or claude / klaude / opencode / codex
 ```
 
 A single review can also override the provider for just that call via the
@@ -1794,6 +1826,13 @@ example below shows every supported key and the current default):
       "approvalMode": "plan",
       "timeoutSeconds": 600,
       "extraArgs": []
+    },
+    "opencode": {
+      "binary": "opencode",
+      "model": "opencode/gemini-4-neon",
+      "effort": "high",
+      "timeoutSeconds": 600,
+      "extraArgs": []
     }
   },
 
@@ -1849,7 +1888,7 @@ example below shows every supported key and the current default):
 
 | Key | Default | Effect |
 |---|---|---|
-| `reviewer.provider` | `"codex"` | Selects the reviewer adapter: `codex`, `claude`, `klaude`, or `gemini`. Every sub-block has defaults, so flipping `provider` needs no other edits. |
+| `reviewer.provider` | `"codex"` | Selects the reviewer adapter: `codex`, `claude`, `klaude`, `gemini`, or `opencode`. Every sub-block has defaults, so flipping `provider` needs no other edits. |
 | `reviewer.rulesFile` | `null` (bundled) | The review rules (Markdown) every reviewer gets. `null` uses `server/src/core/review/review-rules.md`; an absolute or `~/` path is read on every review. See "Review rules". |
 | `reviewer.claude.effort` | `"high"` | Maps to Claude CLI `--effort`. One of `low\|medium\|high\|xhigh\|max`. |
 | `reviewer.claude.permissionMode` | `"bypassPermissions"` | Only mode that returns a clean assistant response in non-interactive `-p` mode; `disallowedTools` is the real safety boundary. |
@@ -1857,6 +1896,8 @@ example below shows every supported key and the current default):
 | `reviewer.gemini.model` | `"auto"` | Model id, or `auto` (the CLI's router, limited to the models its release knows). The dashboard sets `gemini-4-hydrogen` or `gemini-4-carbon`. |
 | `reviewer.gemini.effort` | `null` | Thinking level through the installed alias: hydrogen `xhigh\|high\|medium`, carbon `high\|medium\|low`. `null` runs the model at its default. See *Gemini efforts*. |
 | `reviewer.gemini.approvalMode` | `"plan"` | Read-only non-interactive mode. |
+| `reviewer.opencode.model` | `"opencode/gemini-4-neon"` | `provider/model` as `opencode models` lists it. An `opencode/` model bills the OpenCode (Zen) account. |
+| `reviewer.opencode.effort` | `"high"` | The reasoning variant (`-m model#effort`): neon `xhigh\|high\|medium`, muse ember `high`; other models aren't checked. `null` runs the model's default. See *opencode reviewer*. |
 | `payload.fallbackToHead` | `false` | Opt-in: when the working tree has no reviewable change (only files matched by `ignorePaths`, or nothing), review the last commit range instead of returning `EMPTY_PAYLOAD`. |
 | `payload.verifyCleanTree` | `false` | Deprecated, ignored. The fast path always runs the tree probe when no change notification arrived. |
 | `hook.fetchTimeoutSeconds` | `null` (auto) | When null, the hook auto-derives from `max(reviewer.{provider}.timeoutSeconds, limits.codexTimeoutSeconds) + 60s`. Override to pin. |
