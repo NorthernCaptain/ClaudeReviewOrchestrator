@@ -1755,8 +1755,16 @@ file at the same path.
   that isn't additive (`STATE_FORMAT`).
 - `node_modules` or Node upgrades.
 - The restart-only config keys above.
-- MCP tool names, descriptions or schemas (open sessions also need a
-  reconnect).
+- MCP tool names. Their descriptions and input schemas come from the
+  core: after a reload, new MCP sessions get the new ones, and an open
+  session keeps its old ones until the client reconnects.
+
+**Adding a reviewer provider** needs no restart. The adapter, config
+block, presets and MCP schema are core code, and the shell runs any
+reviewer whose binary the config sets as `reviewer.<name>.binary` (the
+built-ins also have a default binary). The Stop hook's wait covers every
+`reviewer.*.timeoutSeconds`, and `scripts/setprovider.sh` leaves the
+provider check to the server. So: `scripts/reload.sh`, then select it.
 
 The hooks, the opencode plugin and the scripts aren't server code: run
 `install.sh` to update the installed copies. When a shell change and a

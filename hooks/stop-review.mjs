@@ -70,7 +70,7 @@ export const MAX_FETCH_TIMEOUT_MS = 1_740_000 // 29 min
 // Precedence:
 //   1. hook.fetchTimeoutSeconds (when set to a positive integer) — pin
 //      the hook timeout independent of the reviewer.
-//   2. Auto-derived: max(reviewer.{claude,klaude,gemini,opencode}.timeoutSeconds,
+//   2. Auto-derived: max(every reviewer.<name>.timeoutSeconds,
 //      limits.codexTimeoutSeconds) + AUTO_BUFFER_MS — one knob (the
 //      reviewer timeout) controls both. The buffer covers the time the
 //      server needs to kill a runaway subprocess and serialize the
@@ -85,17 +85,15 @@ export const resolveFetchTimeoutMs = (parsed) => {
     if (Number.isInteger(explicit) && explicit > 0) {
         ms = explicit * 1000
     } else {
-        const claudeSec = parsed?.reviewer?.claude?.timeoutSeconds
-        const klaudeSec = parsed?.reviewer?.klaude?.timeoutSeconds
-        const geminiSec = parsed?.reviewer?.gemini?.timeoutSeconds
-        const opencodeSec = parsed?.reviewer?.opencode?.timeoutSeconds
-        const codexSec = parsed?.limits?.codexTimeoutSeconds
+        // Every reviewer block, so a new provider needs no hook change.
+        const reviewers = parsed?.reviewer
+        const reviewerSecs =
+            reviewers && typeof reviewers === "object"
+                ? Object.values(reviewers).map((r) => r?.timeoutSeconds)
+                : []
         const candidates = [
-            claudeSec,
-            klaudeSec,
-            geminiSec,
-            opencodeSec,
-            codexSec,
+            ...reviewerSecs,
+            parsed?.limits?.codexTimeoutSeconds,
         ].filter((v) => Number.isInteger(v) && v > 0)
         ms =
             candidates.length === 0

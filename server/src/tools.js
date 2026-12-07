@@ -28,6 +28,11 @@ export const DEFAULT_GIT_TIMEOUT_MS = 30_000
 export const KILL_GRACE_MS = 2_000
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024
 
+// The built-in reviewers and where each one's binary comes from. Any
+// other reviewer runs only when the shell-issued config gives it a binary
+// as reviewer.<name>.binary (see configuredReviewerBinary). config.json is
+// file-owned, so adding a provider needs a core reload and that config
+// line, not a shell restart.
 export const REVIEWER_TOOLS = Object.freeze({
     codex: (config) => config?.codex?.binary ?? "codex",
     claude: (config) => config?.reviewer?.claude?.binary ?? "claude",
@@ -35,6 +40,19 @@ export const REVIEWER_TOOLS = Object.freeze({
     gemini: (config) => config?.reviewer?.gemini?.binary ?? "gemini",
     opencode: (config) => config?.reviewer?.opencode?.binary ?? "opencode",
 })
+
+const REVIEWER_NAME = /^[a-z][a-z0-9-]{0,31}$/
+
+// reviewer.<name>.binary from the config's own keys, or null when the
+// name isn't a reviewer name or the config doesn't set a binary for it.
+export const configuredReviewerBinary = (name, config) => {
+    if (typeof name !== "string" || !REVIEWER_NAME.test(name)) return null
+    const reviewers = config?.reviewer
+    if (!reviewers || typeof reviewers !== "object") return null
+    if (!Object.hasOwn(reviewers, name)) return null
+    const binary = reviewers[name]?.binary
+    return typeof binary === "string" && binary !== "" ? binary : null
+}
 
 export const isGitTimeout = (err) => err?.code === "GIT_TIMEOUT"
 
@@ -156,7 +174,10 @@ export const createTools = ({
         let binary
         if (name === "git") {
             binary = "git"
-        } else if (Object.hasOwn(REVIEWER_TOOLS, name)) {
+        } else if (
+            Object.hasOwn(REVIEWER_TOOLS, name) ||
+            configuredReviewerBinary(name, config) !== null
+        ) {
             if (!config || typeof config !== "object") {
                 throw new ToolError(
                     "TOOL_CONFIG_REQUIRED",
@@ -169,7 +190,9 @@ export const createTools = ({
                     `${name} needs the config the shell pinned to this review`
                 )
             }
-            binary = REVIEWER_TOOLS[name](config)
+            binary = Object.hasOwn(REVIEWER_TOOLS, name)
+                ? REVIEWER_TOOLS[name](config)
+                : configuredReviewerBinary(name, config)
         } else {
             throw new ToolError("TOOL_NOT_ALLOWED", `tool not allowed: ${name}`)
         }

@@ -12,6 +12,9 @@
 #   scripts/setprovider.sh opencode  # opencode (Zen billing)
 #   scripts/setprovider.sh codex
 #
+# The server checks the name against the providers its core knows, so a
+# provider added by a core reload needs no change here.
+#
 # Requires: jq, node. Sends the request through hooks/signed-client.mjs,
 # which reads the token from the same config file the server and hooks
 # do and signs the request with it.
@@ -21,11 +24,10 @@ set -euo pipefail
 CONFIG_PATH="${REVIEW_ORCH_CONFIG:-$HOME/.config/review-orchestrator/config.json}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLIENT="$SCRIPT_DIR/../hooks/signed-client.mjs"
-VALID="codex claude klaude gemini opencode"
 
 usage() {
     cat <<EOF >&2
-usage: $(basename "$0") <codex|claude|klaude|gemini|opencode>
+usage: $(basename "$0") <provider>   (e.g. codex, claude, klaude, gemini, opencode)
 
 Switches the reviewer provider on the running server. Takes effect on
 the next review and is persisted to:
@@ -46,13 +48,10 @@ require node
 
 PROVIDER="${1:-}"
 [[ -n "$PROVIDER" ]] || usage
-case " $VALID " in
-    *" $PROVIDER "*) ;;
-    *)
-        echo "error: unknown provider '$PROVIDER' (valid: $VALID)" >&2
-        exit 2
-        ;;
-esac
+if [[ ! "$PROVIDER" =~ ^[a-z][a-z0-9-]*$ ]]; then
+    echo "error: '$PROVIDER' is not a provider name" >&2
+    exit 2
+fi
 
 # A signed request through the shared client (the token is never sent).
 # Prints the response body; exits 0 on a 2xx, 1 on an error status, 4 when

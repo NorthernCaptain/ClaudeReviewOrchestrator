@@ -120,7 +120,9 @@ restart (README "Hot reload", `docs/hot-reload-plan.md`). Keep that true:
 - **What needs a restart:** shell code; a `CORE_API` or `STATE_FORMAT`
   bump; `node_modules` or Node upgrades; the restart-only config keys
   (`port`, `bind`, `logging.dir`, `reviewsDir`, `reviewsRetentionDays`);
-  MCP tool names, descriptions or schemas. Hooks, the opencode plugin and
+  MCP tool names (descriptions and schemas reload, reaching new MCP
+  sessions). A new reviewer provider needs no restart: the shell runs any
+  `reviewer.<name>.binary` the config sets. Hooks, the opencode plugin and
   the scripts need `install.sh`; when a shell change and a hook change go
   together, reinstall and restart back to back.
 - **Hooks and scripts never send the token.** Every non-MCP caller goes
