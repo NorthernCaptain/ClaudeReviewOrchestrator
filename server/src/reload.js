@@ -26,6 +26,7 @@ import { frozenCopy } from "./config-store.js"
 export const RESTART_ONLY_KEYS = Object.freeze([
     "port",
     "bind",
+    "tailnet",
     "logging.dir",
     "reviewsDir",
     "reviewsRetentionDays",

@@ -385,6 +385,25 @@ describe("port", () => {
     })
 })
 
+test("tailnet configuration requires an HTTPS origin, owner and valid port", () => {
+    const tailnet = {
+        port: 7778,
+        publicBaseUrl: "https://host.ts.net:8444",
+        ownerLogin: "owner@example.com",
+    }
+    expect(validateConfig({ authToken: "t", tailnet }).tailnet).toEqual(tailnet)
+    for (const invalid of [
+        { ...tailnet, publicBaseUrl: "http://host.ts.net" },
+        { ...tailnet, publicBaseUrl: "https://host.ts.net/path" },
+        { ...tailnet, ownerLogin: " " },
+        { ...tailnet, port: 0 },
+    ]) {
+        expect(() =>
+            validateConfig({ authToken: "t", tailnet: invalid })
+        ).toThrow()
+    }
+})
+
 describe("commitConfigChange + configChangeBody", () => {
     test("passes the delta to the transaction and shapes a success body", async () => {
         const calls = []

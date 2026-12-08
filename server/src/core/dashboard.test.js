@@ -612,6 +612,18 @@ describe("createDashboardPageHandler", () => {
         return r
     }
 
+    test("read-only visitors receive no action token", () => {
+        const res = mkRes()
+        createDashboardPageHandler(() => ({ csrfToken: "secret" }))(
+            { dashboardReadOnly: true },
+            res
+        )
+        expect(res.body).toContain('data-csrf=""')
+        expect(res.body).toContain('data-read-only="true"')
+        expect(res.body).toContain("Read-only access")
+        expect(res.body).toContain('href="/manifest.webmanifest"')
+    })
+
     test("returns text/html with no-store", () => {
         const handler = createDashboardPageHandler(() => ({
             archive: { readRecent: () => [] },

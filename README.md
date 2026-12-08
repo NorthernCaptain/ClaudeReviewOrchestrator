@@ -15,7 +15,7 @@ ties it all together.
 
 **Current version:** see [`package.json`](./package.json) (also surfaced via
 the startup `active config` log line and the `version` field at `/status`).
-The convention in this repo is **one patch bump per change** so a quick
+The convention in this repo is **one version bump per change** so a quick
 `/status` (or the dashboard at `GET /`) tells you which build is running.
 
 ## Goals
@@ -105,6 +105,44 @@ Four components talk to one server:
 | Review rules (bundled) | `server/src/core/review/review-rules.md`, or `config.reviewer.rulesFile` |
 | Reviewer evaluation | `eval/eval.mjs`, cases in `eval/cases/<id>/` |
 
+### Tailnet dashboard and installation
+
+To enable an additional loopback listener behind Tailscale Serve, add this
+block to `~/.config/review-orchestrator/config.json`, using your own Tailscale
+login and the exact HTTPS origin shown by `tailscale serve status`:
+
+```json
+"tailnet": {
+    "port": 7778,
+    "publicBaseUrl": "https://your-mac.your-tailnet.ts.net:8444",
+    "ownerLogin": "you@example.com"
+}
+```
+
+Restart the server, then configure Tailscale Serve on a port distinct from
+command-center's 8443:
+
+```bash
+tailscale serve --bg --https=8444 http://127.0.0.1:7778
+tailscale serve status
+```
+
+Open the HTTPS URL on a tailnet device. The owner login must match the
+Tailscale login exactly, including case. Your Tailscale login can use dashboard
+actions; other authenticated tailnet users can view the dashboard. The
+tailnet listener exposes only dashboard routes, checks the public host, and
+requires the owner identity, same-origin request and dashboard token for
+actions. The local listener ignores Tailscale identity headers. As with
+command-center, a local process can forge those headers on the loopback
+tailnet listener; this assumes a single-user machine. Do not use Funnel.
+Changing any `tailnet` setting requires a server restart. Disable Serve with
+`tailscale serve --https=8444 off`.
+
+The dashboard supports installation as a web app: use Share → Add to Home
+Screen in Safari on iOS, or the browser's Install app option on supported
+devices. It requires the server and tailnet connection; review data is not
+cached for offline use.
+
 ### Why a server instead of two independent integrations
 
 The MCP tool and the Stop hook need to share four pieces of state:
@@ -144,7 +182,7 @@ started by launchd. Binds `127.0.0.1` only.
 | POST   | `/admin/reload` | yes | Reload, roll back, cancel or apply now | `scripts/reload.sh` |
 | GET    | `/healthz`  | no   | Liveness check, and `?challenge=` for the hooks' address selection | launchd / hooks |
 
-Every route answers only to the server's own host names (the loopback
+On the local listener, every route answers only to the server's own host names (the loopback
 names and the client host for `bind`); any other `Host` gets `421`, so a
 DNS-rebinding page can't reach it. Dashboard actions take no API token but
 are local only (loopback, or the exact address the server listens on) and
@@ -158,8 +196,10 @@ Every other auth-protected endpoint takes only **signed** requests made
 through `hooks/signed-client.mjs`: an HMAC of the method, path, body,
 timestamp, nonce and server instance, keyed by the token, which is never
 sent; the response is signed back and verified. `X-Review-Token` on those
-routes is refused. `GET /` is deliberately public because the server binds
-`127.0.0.1` — the network bind is the trust boundary, not an HTTP secret.
+routes is refused. On the local listener, `GET /` is deliberately public
+because the server binds `127.0.0.1` — the network bind is the trust boundary,
+not an HTTP secret. The optional tailnet listener uses the separate checks
+described above.
 
 #### MCP tools exposed over `/mcp`
 
@@ -1722,7 +1762,7 @@ signed `POST /admin/reload`.
    reload; nothing new is imported.
 2. The candidate's `CORE_API` and `STATE_FORMAT` must match the shell's,
    `config.json` must pass the candidate's own schema and self-check, and
-   no restart-only key (`port`, `bind`, `logging.dir`, `reviewsDir`,
+   no restart-only key (`port`, `bind`, `tailnet`, `logging.dir`, `reviewsDir`,
    `reviewsRetentionDays`) may have changed. Any failure leaves everything
    as it was and is reported.
 3. The swap waits until no review is running. Reviews are pinned at

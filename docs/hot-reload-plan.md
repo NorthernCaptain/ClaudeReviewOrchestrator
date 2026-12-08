@@ -1497,7 +1497,7 @@ for the settings they use to *reach* it:
 | `reviewer.*`, `codex.*`, `limits.*`, `blockingSeverities`, `ignorePaths`, `extraReviewerInstructions`, `payload.*`, `allowedRoots`, `reload.*` (new: `maxWaitMinutes` 5, `maxHoldSeconds` 45 clamped as in §5.5), `auth.previousTokenGraceHours` (new, 24) | Applied live at swap |
 | `authToken` | Not a reload setting: read from the file on every request by both server and hooks. Changed via `rotate-token.sh`, with the previous token accepted for `auth.previousTokenGraceHours` (above). |
 | `logging.level` | Applied live at swap (`logger.level`) |
-| `port`, `bind` | Restart-only: the reload (or the pending swap) is rejected and names the key. Hooks keep using the running server's address from `server.json`. |
+| `port`, `bind`, `tailnet` | Restart-only: the reload (or the pending swap) is rejected and names the key. Hooks keep using the running server's address from `server.json`. |
 | `logging.dir`, `reviewsDir`, `reviewsRetentionDays` | Restart-only: the reload (or the pending swap) is rejected and names the key |
 
 ### 5.8 Dashboard (web page)

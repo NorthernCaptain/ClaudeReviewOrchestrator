@@ -119,7 +119,7 @@ restart (README "Hot reload", `docs/hot-reload-plan.md`). Keep that true:
   (the OS lock, atomic write, backup, hash re-check).
 - **What needs a restart:** shell code; a `CORE_API` or `STATE_FORMAT`
   bump; `node_modules` or Node upgrades; the restart-only config keys
-  (`port`, `bind`, `logging.dir`, `reviewsDir`, `reviewsRetentionDays`);
+  (`port`, `bind`, `tailnet`, `logging.dir`, `reviewsDir`, `reviewsRetentionDays`);
   MCP tool names (descriptions and schemas reload, reaching new MCP
   sessions). A new reviewer provider needs no restart: the shell runs any
   `reviewer.<name>.binary` the config sets. Hooks, the opencode plugin and

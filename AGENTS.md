@@ -62,7 +62,7 @@ The server swaps its core and re-reads `config.json` without a restart
 - `authToken` and `auth.rotations` are owned by `config.json`; reloads and
   rollbacks never restore them. Config writers use `install/config-lock.mjs`.
 - Needs a restart: shell code, a `CORE_API` or `STATE_FORMAT` bump,
-  dependency or Node upgrades, the restart-only keys (`port`, `bind`,
+  dependency or Node upgrades, the restart-only keys (`port`, `bind`, `tailnet`,
   `logging.dir`, `reviewsDir`, `reviewsRetentionDays`), MCP tool schema
   changes. Hooks, plugin and scripts need `install.sh`.
 - Non-MCP callers never send the token: they use `hooks/signed-client.mjs`.

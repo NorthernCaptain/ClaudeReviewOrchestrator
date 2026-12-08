@@ -6,6 +6,7 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { readFileSync, rmSync } from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import express from "express"
 import { readPackageVersion, VERSION } from "./version.js"
 
@@ -43,7 +44,11 @@ import { createArchive } from "./archive.js"
 import { createConfigStore } from "./config-store.js"
 import { createReloadController, requiredHookWaitMs } from "./reload.js"
 import { MAX_FETCH_TIMEOUT_MS } from "../../hooks/stop-review.mjs"
-import { defaultServerInfoPath, SERVICE } from "../../hooks/signed-client.mjs"
+import {
+    defaultServerInfoPath,
+    safeEqual,
+    SERVICE,
+} from "../../hooks/signed-client.mjs"
 import { parseJsonc } from "../../install/jsonc.mjs"
 import {
     defaultCredentialsPath,
@@ -421,6 +426,20 @@ export const createApp = ({
             })
         }
     }
+    const dashboardRoutes = [
+        ["post", "/dashboard/reset", mutation("reset")],
+        ["put", "/dashboard/provider", mutation("provider")],
+        ["put", "/dashboard/reviewer-preset", mutation("reviewerPreset")],
+        ["post", "/dashboard/exclusions", mutation("exclusions")],
+        ["put", "/dashboard/max-rounds", mutation("maxRounds")],
+        ["put", "/dashboard/max-blocks", mutation("maxBlocks")],
+        [
+            "put",
+            "/dashboard/blocking-severities",
+            mutation("blockingSeverities"),
+        ],
+        ["post", "/dashboard/reload", triggerReload],
+    ]
 
     const app = express()
     app.disable("x-powered-by")
@@ -441,20 +460,86 @@ export const createApp = ({
         csrfToken: dashboardCsrf,
         listenAddress: () => app.locals.listenAddress,
     })
-    const dashboardAction = [localOnly, dashboardGuard]
+    const tailnetRequest = Symbol("tailnet request")
+    const onlyLocal = (req, res, next) =>
+        req[tailnetRequest] ? next() : localOnly(req, res, next)
+    const dashboardCheck = (req, res, next) =>
+        req[tailnetRequest] ? next() : dashboardGuard(req, res, next)
+    const dashboardAction = [onlyLocal, dashboardCheck]
+
+    // Only this separate loopback listener trusts identity headers. Tailscale
+    // Serve supplies them and preserves the public Host and Origin.
+    if (normalized.tailnet) {
+        const tail = express()
+        tail.use((req, _res, next) => {
+            req[tailnetRequest] = true
+            next()
+        })
+        tail.use(createHttpAccessLog({ logger: log }))
+        const base = new URL(normalized.tailnet.publicBaseUrl)
+        const allowedReads = new Set([
+            "/",
+            "/inflight",
+            "/favicon.svg",
+            "/favicon.ico",
+            "/manifest.webmanifest",
+            "/service-worker.js",
+            "/icon-192.png",
+            "/icon-512.png",
+        ])
+        const actions = new Set(
+            dashboardRoutes.map(
+                ([method, routePath]) => `${method.toUpperCase()} ${routePath}`
+            )
+        )
+        tail.use((req, res, next) => {
+            const forwarded = req.headers["x-forwarded-host"]
+            if (
+                req.headers.host?.toLowerCase() !== base.host.toLowerCase() ||
+                (forwarded !== undefined &&
+                    forwarded.toLowerCase() !== base.host.toLowerCase())
+            ) {
+                return res.status(421).end()
+            }
+            const login = req.headers["tailscale-user-login"]
+            if (typeof login !== "string" || !login.trim())
+                return res.status(401).end()
+            const owner = login.trim() === normalized.tailnet.ownerLogin
+            const isRead = req.method === "GET" && allowedReads.has(req.path)
+            const isAction = actions.has(`${req.method} ${req.path}`)
+            if (!isRead && !isAction) return res.status(404).end()
+            if (isAction) {
+                if (!owner) return res.status(403).end()
+                if (
+                    req.headers.origin !== base.origin ||
+                    !safeEqual(req.headers["x-dashboard-csrf"], dashboardCsrf)
+                )
+                    return res.status(403).end()
+                if (!req.is("application/json")) return res.status(415).end()
+            }
+            req.dashboardReadOnly = !owner
+            next()
+        })
+        tail.use(app)
+        app.locals.tailnetApp = tail
+    }
 
     // Access log runs before body parsing so we see every incoming
     // request including ones rejected by JSON parsing or auth. It logs
     // on response finish/close so the line carries the final status and
     // duration.
-    app.use(createHttpAccessLog({ logger: log }))
+    const accessLog = createHttpAccessLog({ logger: log })
+    app.use((req, res, next) =>
+        req[tailnetRequest] ? next() : accessLog(req, res, next)
+    )
     // Before anything else answers: only our own host names (DNS
     // rebinding), and never inside a frame.
-    app.use(
-        createHostAllowlist({
-            bind: normalized.bind,
-            listenAddress: () => app.locals.listenAddress,
-        })
+    const hostAllowlist = createHostAllowlist({
+        bind: normalized.bind,
+        listenAddress: () => app.locals.listenAddress,
+    })
+    app.use((req, res, next) =>
+        req[tailnetRequest] ? next() : hostAllowlist(req, res, next)
     )
     app.use(noFraming)
     // The raw bytes are kept for request signatures.
@@ -501,6 +586,36 @@ export const createApp = ({
     }
     app.get("/favicon.svg", sendFavicon)
     app.get("/favicon.ico", sendFavicon)
+    app.get("/manifest.webmanifest", (_req, res) => {
+        res.type("application/manifest+json").json({
+            name: "Review Orchestrator",
+            short_name: "Reviews",
+            start_url: "/",
+            scope: "/",
+            display: "standalone",
+            background_color: "#0f172a",
+            theme_color: "#0f172a",
+            icons: [192, 512].map((size) => ({
+                src: `/icon-${size}.png`,
+                sizes: `${size}x${size}`,
+                type: "image/png",
+            })),
+        })
+    })
+    app.get("/service-worker.js", (_req, res) => {
+        res.type("application/javascript")
+            .set("Cache-Control", "no-store")
+            .send('self.addEventListener("fetch", () => {});')
+    })
+    for (const size of [192, 512]) {
+        app.get(`/icon-${size}.png`, (_req, res) =>
+            res.sendFile(
+                fileURLToPath(
+                    new URL(`../assets/icon-${size}.png`, import.meta.url)
+                )
+            )
+        )
+    }
 
     // GET /inflight — live snapshot of running reviews. Public (mounted
     // before auth) because the dashboard page polls it without a token,
@@ -514,22 +629,9 @@ export const createApp = ({
     // Dashboard actions. Mounted before auth (the page holds no API token)
     // and guarded instead: local peers only, and the page's CSRF token,
     // our own Origin and a JSON body on every request (§5.8).
-    app.post("/dashboard/reset", dashboardAction, mutation("reset"))
-    app.put("/dashboard/provider", dashboardAction, mutation("provider"))
-    app.put(
-        "/dashboard/reviewer-preset",
-        dashboardAction,
-        mutation("reviewerPreset")
-    )
-    app.post("/dashboard/exclusions", dashboardAction, mutation("exclusions"))
-    app.put("/dashboard/max-rounds", dashboardAction, mutation("maxRounds"))
-    app.put("/dashboard/max-blocks", dashboardAction, mutation("maxBlocks"))
-    app.put(
-        "/dashboard/blocking-severities",
-        dashboardAction,
-        mutation("blockingSeverities")
-    )
-    app.post("/dashboard/reload", dashboardAction, triggerReload)
+    for (const [method, routePath, handler] of dashboardRoutes) {
+        app[method](routePath, dashboardAction, handler)
+    }
 
     // GET / — the dashboard, reachable without a token. It embeds the
     // CSRF token, which only our own host names can read: a rebinding
@@ -683,7 +785,7 @@ export const startServer = async ({
             settle({ ok: false, error: err })
         })
 
-        server.once("listening", () => {
+        server.once("listening", async () => {
             const addr = server.address()
             if (!addr || typeof addr === "string") {
                 log.error(
@@ -691,7 +793,7 @@ export const startServer = async ({
                     "server reported listening with no resolvable address"
                 )
                 try {
-                    server.close()
+                    await new Promise((resolve) => server.close(resolve))
                 } catch {
                     // ignore
                 }
@@ -707,9 +809,38 @@ export const startServer = async ({
             // version + provider + timeouts without curling /status.
             log.info(active.summarizeConfig(config), "active config")
             app.locals.listenAddress = addr.address
+            let tailnetServer = null
+            if (app.locals.tailnetApp) {
+                tailnetServer = app.locals.tailnetApp.listen(
+                    app.locals.configStore.current().tailnet.port,
+                    "127.0.0.1"
+                )
+                try {
+                    await new Promise((resolve, reject) => {
+                        tailnetServer.once("listening", resolve)
+                        tailnetServer.once("error", reject)
+                    })
+                } catch (error) {
+                    await new Promise((resolve) => server.close(resolve))
+                    log.error({ err: error.message }, "tailnet listener failed")
+                    settle({ ok: false, error })
+                    return
+                }
+                log.info(
+                    { address: tailnetServer.address() },
+                    "tailnet listener listening"
+                )
+            }
             app.locals.serverInfo.setAddress(addr)
             app.locals.configStore.syncCredentials()
-            settle({ ok: true, server, address: addr, sockets, app })
+            settle({
+                ok: true,
+                server,
+                tailnetServer,
+                address: addr,
+                sockets,
+                app,
+            })
         })
     })
 }
@@ -1002,7 +1133,7 @@ const main = async () => {
         process.exitCode = 1
         return
     }
-    const { server, sockets, app } = result
+    const { server, tailnetServer, sockets, app } = result
     liveConfig = () => app.locals.configStore.current()
 
     // One-shot graceful shutdown. The second SIGINT/SIGTERM hard-exits
@@ -1018,6 +1149,10 @@ const main = async () => {
         logger.info({ signal }, "shutting down")
         // First, so no new hook picks a server that's going away.
         app.locals.serverInfo.remove()
+        if (tailnetServer) {
+            tailnetServer.close()
+            tailnetServer.closeAllConnections()
+        }
         gracefulShutdown({
             server,
             sockets,

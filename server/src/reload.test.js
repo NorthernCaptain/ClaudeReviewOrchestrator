@@ -270,6 +270,7 @@ describe("configChanges + baseHookLimitMs", () => {
         expect(RESTART_ONLY_KEYS).toEqual([
             "port",
             "bind",
+            "tailnet",
             "logging.dir",
             "reviewsDir",
             "reviewsRetentionDays",

@@ -93,6 +93,28 @@ const ConfigSchema = z
         // fixed one, so a daemon keeps the default.
         port: z.number().int().min(0).max(65535).default(7777),
         bind: z.string().default("127.0.0.1"),
+        tailnet: z
+            .object({
+                port: z.number().int().min(1).max(65535),
+                publicBaseUrl: z.string().refine((value) => {
+                    try {
+                        const url = new URL(value)
+                        return (
+                            url.protocol === "https:" &&
+                            !!url.hostname &&
+                            !url.username &&
+                            !url.password &&
+                            url.pathname === "/" &&
+                            !url.search &&
+                            !url.hash
+                        )
+                    } catch {
+                        return false
+                    }
+                }, "publicBaseUrl must be an HTTPS origin"),
+                ownerLogin: z.string().trim().min(1),
+            })
+            .optional(),
         authToken: z.string().min(1, "authToken is required"),
         allowedRoots: z
             .array(z.string().min(1))
