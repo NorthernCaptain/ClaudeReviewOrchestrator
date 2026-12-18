@@ -114,12 +114,14 @@ export const REVIEW_CONFIG_KEYS = Object.freeze([
 // config (the pinned global config merged with .review-orchestrator.json),
 // the review code (reviewVersion) and the shell (shellVersion). Every
 // persisted cache shortcut requires it to match, and it's part of the
-// duplicate key. Caller extras are separate (extrasHash).
+// duplicate key. Caller extras are separate (extrasHash). The rules'
+// text is in it too: a rulesFile edit leaves config and code unchanged.
 export const computeReviewKey = ({
     config,
     provider,
     reviewVersion = null,
     shellVersion = null,
+    rulesHash = null,
 }) =>
     sha256(
         stableStringify({
@@ -129,6 +131,7 @@ export const computeReviewKey = ({
             ),
             reviewVersion,
             shellVersion,
+            rulesHash,
         })
     )
 
@@ -278,6 +281,11 @@ const partitionFindings = (findings, payloadPaths, repoRoot) => {
     return { kept, dropped }
 }
 
+// The reviewer's findings the server keeps for this payload ({ kept,
+// dropped }): safe repo-relative paths of files in the payload only.
+export const filterPayloadFindings = (findings, payload, repoRoot) =>
+    partitionFindings(findings, collectPayloadPaths(payload), repoRoot)
+
 // Re-validate cached state findings before they leave the server. Legacy
 // or corrupt state could carry unsafe paths; this is the defensive read
 // counterpart to the storage-side sanitization. No payload-membership
@@ -303,6 +311,19 @@ const computeBlocking = (findings, blockingSeverities) => {
 // include line number — the same issue can shift lines as the user
 // edits the code, and an exclusion should survive that.
 export const exclusionMatchKey = (file, message) => `${file}\n${message}`
+
+// Exclusions are temporary (core/exclusions.js adds them).
+export const EXCLUSION_TTL_MS = 3 * 24 * 60 * 60 * 1000
+
+// Entries written before the TTL carry only excludedAt.
+export const exclusionExpiresAt = (e) => {
+    if (Number.isFinite(e?.expiresAt)) return e.expiresAt
+    if (Number.isFinite(e?.excludedAt)) return e.excludedAt + EXCLUSION_TTL_MS
+    return 0
+}
+
+export const activeExclusions = (list, nowMs) =>
+    Array.isArray(list) ? list.filter((e) => exclusionExpiresAt(e) > nowMs) : []
 
 // Drop findings whose (file, message) match any user exclusion. Used
 // both when saving priorFindings (so NO_PROGRESS doesn't fire on
@@ -563,6 +584,8 @@ export const handleReview = async ({
     logger = noopLogger,
     deps = {},
     schema = null,
+    // The core's review rules (rules.js); null reviews without them.
+    rules = null,
     // The running core's versions: for the review key and duplicate key.
     reviewVersion = null,
     shellVersion = null,
@@ -690,9 +713,12 @@ export const handleReview = async ({
     let snapshotExclusions = []
     const saveContext = (key, writes) => {
         const fresh = store.peek ? store.peek(key) : null
-        const freshExclusions = Array.isArray(fresh?.exclusions)
-            ? fresh.exclusions
-            : (writes.exclusions ?? [])
+        const freshExclusions = activeExclusions(
+            Array.isArray(fresh?.exclusions)
+                ? fresh.exclusions
+                : (writes.exclusions ?? []),
+            now()
+        )
         const out = { ...writes, exclusions: freshExclusions }
         // Links (linked.js) are written by change notifications and MCP
         // calls while this review runs; the snapshot it started from must
@@ -737,6 +763,23 @@ export const handleReview = async ({
         logger: log,
     })
     config = mergeWithGlobal(config, projectConfig)
+    // Read per review: config.reviewer.rulesFile can change between two.
+    let reviewRules = null
+    try {
+        reviewRules = rules ? rules.resolve(config) : null
+    } catch (err) {
+        log.error(
+            { err: err?.message, rulesFile: config.reviewer?.rulesFile },
+            "review rules unreadable"
+        )
+        return {
+            httpStatus: 500,
+            body: envelope("ESCALATE", {
+                reason: err?.message ?? "review rules unreadable",
+                code: err?.code ?? "REVIEW_RULES_UNREADABLE",
+            }),
+        }
+    }
     const effectiveProvider =
         providerOverride ?? config.reviewer?.provider ?? "codex"
     const cacheKeys = {
@@ -746,6 +789,7 @@ export const handleReview = async ({
             provider: effectiveProvider,
             reviewVersion,
             shellVersion,
+            rulesHash: reviewRules?.hash ?? null,
         }),
         extrasHash: computeExtrasHash(body?.extra_instructions),
     }
@@ -761,6 +805,12 @@ export const handleReview = async ({
             extraReviewerInstructionsSet: Boolean(
                 config.extraReviewerInstructions
             ),
+            rules: reviewRules
+                ? {
+                      source: reviewRules.source,
+                      hash: short(reviewRules.hash, 16),
+                  }
+                : null,
         },
         "config resolved"
     )
@@ -814,7 +864,26 @@ export const handleReview = async ({
             )
         }
         const trigger = body?.trigger ?? "manual"
-        const state = store.get(context)
+        let state = store.get(context)
+        // Expired exclusions leave the list as an Include click would,
+        // dropping the cached verdict that may hide their findings.
+        const storedExclusions = Array.isArray(state.exclusions)
+            ? state.exclusions
+            : []
+        const unexpired = activeExclusions(storedExclusions, now())
+        if (unexpired.length !== storedExclusions.length) {
+            const writes = {
+                exclusions: unexpired,
+                dirtySinceLastReview: true,
+                lastBaseline: null,
+            }
+            store.save(context.key, writes)
+            state = { ...state, ...writes }
+            log.info(
+                { expired: storedExclusions.length - unexpired.length },
+                "expired exclusions removed"
+            )
+        }
         // Snapshot exclusions for saveContext's mid-run-drift check.
         snapshotExclusions = Array.isArray(state.exclusions)
             ? state.exclusions
@@ -1264,6 +1333,7 @@ export const handleReview = async ({
             exclusions: state.exclusions ?? [],
             omittedFiles: payload.omittedFiles ?? [],
             diffRef: payload.diffRef,
+            reviewRules: reviewRules?.text ?? null,
         })
 
         // Pick the reviewer adapter (codex or claude). The picker maps
@@ -1511,10 +1581,9 @@ export const handleReview = async ({
         //   2) Compute blockingFindings from the remaining set using
         //      config.blockingSeverities (the project-config-merged value when
         //      Phase 5 lands).
-        const payloadPaths = collectPayloadPaths(payload)
-        const { kept: keptAll, dropped } = partitionFindings(
+        const { kept: keptAll, dropped } = filterPayloadFindings(
             codexResult.findings,
-            payloadPaths,
+            payload,
             context.repoRoot
         )
         // Server-side guarantee for user exclusions (v1.1.3): the
@@ -1526,8 +1595,10 @@ export const handleReview = async ({
         // the user has decided NOW — not what they thought 3 minutes
         // ago. The `saveContext` wrapper applies the same fresh list
         // to the persisted nextState below.
-        const liveExclusions =
-            store.peek?.(context.key)?.exclusions ?? state.exclusions ?? []
+        const liveExclusions = activeExclusions(
+            store.peek?.(context.key)?.exclusions ?? state.exclusions ?? [],
+            now()
+        )
         const kept = filterByExclusions(keptAll, liveExclusions)
         const blockingFindings = computeBlocking(
             kept,
@@ -1758,6 +1829,7 @@ export const createReviewHandler =
             deps,
             metrics = null,
             schema = null,
+            rules = null,
             versions = {},
         } = getOptions(request)
         const deadline = request?.deadline ?? null
@@ -1770,6 +1842,7 @@ export const createReviewHandler =
                 logger,
                 deps,
                 schema,
+                rules,
                 ...versions,
                 deadline,
                 requestId: req.requestId ?? null,

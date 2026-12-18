@@ -7,6 +7,12 @@ import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { z } from "zod"
+import {
+    GEMINI_EFFORTS,
+    geminiEffortsOf,
+    hasGeminiEffort,
+} from "./review/gemini.js"
+import { opencodeEffortsOf } from "./review/opencode.js"
 
 const DEFAULT_IGNORE_PATHS = [
     "**/node_modules/**",
@@ -25,7 +31,7 @@ const DEFAULT_IGNORE_PATHS = [
 
 const Severity = z.enum(["blocker", "major", "minor", "nit"])
 
-// Hard cap on any reviewer-run timeout (codex / claude / gemini), in
+// Hard cap on any reviewer-run timeout (every provider), in
 // seconds. The Stop hook waits reviewer + 60s for the server and is
 // itself clamped to a fixed ceiling (hooks/stop-review.mjs
 // MAX_FETCH_TIMEOUT_MS = 1_740_000ms = 1740s), above which the
@@ -36,12 +42,79 @@ const Severity = z.enum(["blocker", "major", "minor", "nit"])
 // bumping MAX_FETCH_TIMEOUT_MS and the harness timeout in lockstep.
 export const MAX_REVIEWER_TIMEOUT_SECONDS = 1680
 
+// A Claude CLI reviewer block; `binary` is its default executable.
+const claudeReviewer = (binary) =>
+    z
+        .object({
+            binary: z.string().default(binary),
+            model: z.string().default("claude-opus-5"),
+            // Maps to `--effort <level>` on the Claude CLI.
+            effort: z
+                .enum(["low", "medium", "high", "xhigh", "max"])
+                .default("high"),
+            // bypassPermissions paired with disallowedTools is the only
+            // mode that returns a clean assistant response in
+            // non-interactive `-p` mode. The disallowed list below is the
+            // real safety boundary.
+            permissionMode: z
+                .enum([
+                    "acceptEdits",
+                    "auto",
+                    "bypassPermissions",
+                    "default",
+                    "dontAsk",
+                    "plan",
+                ])
+                .default("bypassPermissions"),
+            disallowedTools: z
+                .array(z.string())
+                .default([
+                    "Bash",
+                    "Edit",
+                    "Write",
+                    "NotebookEdit",
+                    "WebFetch",
+                    "WebSearch",
+                    "Task",
+                ]),
+            timeoutSeconds: z
+                .number()
+                .int()
+                .min(1)
+                .max(MAX_REVIEWER_TIMEOUT_SECONDS)
+                .default(600),
+            extraArgs: z.array(z.string()).default([]),
+        })
+        .default({})
+
 const ConfigSchema = z
     .object({
         // 0 asks the OS for a free port (tests, embedders); the hooks need a
         // fixed one, so a daemon keeps the default.
         port: z.number().int().min(0).max(65535).default(7777),
         bind: z.string().default("127.0.0.1"),
+        tailnet: z
+            .object({
+                port: z.number().int().min(1).max(65535),
+                publicBaseUrl: z.string().refine((value) => {
+                    try {
+                        const url = new URL(value)
+                        return (
+                            url.protocol === "https:" &&
+                            !!url.hostname &&
+                            !url.username &&
+                            !url.password &&
+                            url.pathname === "/" &&
+                            !url.search &&
+                            !url.hash
+                        )
+                    } catch {
+                        return false
+                    }
+                }, "publicBaseUrl must be an HTTPS origin"),
+                ownerLogin: z.string().trim().min(1),
+            })
+            .optional(),
         authToken: z.string().min(1, "authToken is required"),
         allowedRoots: z
             .array(z.string().min(1))
@@ -64,69 +137,47 @@ const ConfigSchema = z
             .default({}),
         // Reviewer provider selector. Defaults to "codex" for
         // backwards-compatibility with installs predating this block;
-        // flip to "claude" or "gemini" to use the respective CLI
+        // flip to "claude", "klaude", "gemini" or "opencode" to use the CLI
         // adapter. Provider-specific knobs live under their own
         // sub-keys.
         reviewer: z
             .object({
                 provider: z
-                    .enum(["codex", "claude", "gemini"])
+                    .enum(["codex", "claude", "klaude", "gemini", "opencode"])
                     .default("codex"),
-                claude: z
-                    .object({
-                        binary: z.string().default("claude"),
-                        model: z.string().default("claude-opus-5"),
-                        // Maps to `--effort <level>` on the Claude CLI.
-                        effort: z
-                            .enum(["low", "medium", "high", "xhigh", "max"])
-                            .default("high"),
-                        // bypassPermissions paired with disallowedTools
-                        // is the only mode that returns a clean
-                        // assistant response in non-interactive `-p`
-                        // mode. The disallowed list below is the real
-                        // safety boundary.
-                        permissionMode: z
-                            .enum([
-                                "acceptEdits",
-                                "auto",
-                                "bypassPermissions",
-                                "default",
-                                "dontAsk",
-                                "plan",
-                            ])
-                            .default("bypassPermissions"),
-                        disallowedTools: z
-                            .array(z.string())
-                            .default([
-                                "Bash",
-                                "Edit",
-                                "Write",
-                                "NotebookEdit",
-                                "WebFetch",
-                                "WebSearch",
-                                "Task",
-                            ]),
-                        timeoutSeconds: z
-                            .number()
-                            .int()
-                            .min(1)
-                            .max(MAX_REVIEWER_TIMEOUT_SECONDS)
-                            .default(600),
-                        extraArgs: z.array(z.string()).default([]),
-                    })
-                    .default({}),
+                // The review rules (Markdown) every reviewer gets. null
+                // uses the copy bundled with the core
+                // (core/review/review-rules.md); a path is read on every
+                // review, so an edit applies to the next one.
+                rulesFile: z
+                    .string()
+                    .refine(
+                        (p) => path.isAbsolute(p) || p.startsWith("~/"),
+                        "must be an absolute path or start with ~/"
+                    )
+                    .nullable()
+                    .default(null),
+                claude: claudeReviewer("claude"),
+                // The Claude CLI signed in with a second account (a
+                // wrapper that sets its own CLAUDE_CONFIG_DIR). Same
+                // knobs as claude.
+                klaude: claudeReviewer("klaude"),
                 gemini: z
                     .object({
                         binary: z.string().default("gemini"),
-                        // "auto" is the router alias — same mode the
-                        // CLI's interactive picker calls "Auto (Gemini
-                        // 3)". The router picks between gemini-3.1-pro
-                        // and gemini-3-flash per task. Pinning a
-                        // specific model (e.g. "gemini-2.5-pro") is
-                        // fine for reproducibility; the router is the
-                        // right default for quality + cost balance on
-                        // a mix of large and small diffs.
+                        // "auto" is the CLI's router alias. It routes
+                        // only between the models the installed CLI
+                        // release knows, so newer models (gemini-4-*)
+                        // need to be named here.
                         model: z.string().default("auto"),
+                        // Thinking level, run through the alias
+                        // install.sh writes for this model and level
+                        // (GEMINI_EFFORTS in review/gemini.js). null
+                        // runs the model at its default level.
+                        effort: z
+                            .enum(["low", "medium", "high", "xhigh"])
+                            .nullable()
+                            .default(null),
                         // gemini CLI offers: default, auto_edit, yolo,
                         // plan. We default to "plan" — it's the only
                         // non-interactive mode that's also read-only,
@@ -143,6 +194,63 @@ const ConfigSchema = z
                             .max(MAX_REVIEWER_TIMEOUT_SECONDS)
                             .default(600),
                         extraArgs: z.array(z.string()).default([]),
+                    })
+                    .superRefine((g, ctx) => {
+                        if (g.effort && !hasGeminiEffort(g.model, g.effort)) {
+                            const efforts = geminiEffortsOf(g.model)
+                            ctx.addIssue({
+                                code: z.ZodIssueCode.custom,
+                                path: ["effort"],
+                                message: efforts
+                                    ? `${g.model} takes effort ${efforts.join(", ")} or null`
+                                    : `${g.model} has no review efforts; use null or one of: ${Object.keys(GEMINI_EFFORTS).join(", ")}`,
+                            })
+                        }
+                    })
+                    .default({}),
+                // `opencode run` with the read-only agent in
+                // review/opencode.js. An `opencode/` model bills the
+                // OpenCode (Zen) account the CLI is signed in to.
+                opencode: z
+                    .object({
+                        binary: z.string().default("opencode"),
+                        model: z
+                            .string()
+                            .regex(
+                                /^[^/\s#]+\/[^\s#]+$/,
+                                "must be provider/model"
+                            )
+                            .default("opencode/gemini-4-neon"),
+                        // The model's reasoning variant (`-m model#variant`);
+                        // null runs its default.
+                        effort: z
+                            .string()
+                            .regex(/^[a-z0-9-]+$/)
+                            .nullable()
+                            .default("high"),
+                        timeoutSeconds: z
+                            .number()
+                            .int()
+                            .min(1)
+                            .max(MAX_REVIEWER_TIMEOUT_SECONDS)
+                            .default(600),
+                        extraArgs: z.array(z.string()).default([]),
+                    })
+                    .superRefine((o, ctx) => {
+                        // Checked only for the models OPENCODE_EFFORTS lists;
+                        // another model's variants are opencode's to judge.
+                        const efforts = opencodeEffortsOf(o.model)
+                        if (
+                            o.effort &&
+                            efforts &&
+                            !efforts.includes(o.effort)
+                        ) {
+                            ctx.addIssue({
+                                code: z.ZodIssueCode.custom,
+                                path: ["effort"],
+                                message: `${o.model} takes effort ${efforts.join(", ")} or null`,
+                            })
+                        }
                     })
                     .default({}),
             })
@@ -281,6 +389,10 @@ const expandPathsInConfig = (cfg, home) => ({
         }
     }),
     reviewsDir: expandHome(cfg.reviewsDir, home),
+    reviewer: {
+        ...cfg.reviewer,
+        rulesFile: expandHome(cfg.reviewer.rulesFile, home),
+    },
     logging: {
         ...cfg.logging,
         dir: expandHome(cfg.logging.dir, home),

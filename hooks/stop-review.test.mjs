@@ -185,6 +185,46 @@ describe("resolveFetchTimeoutMs", () => {
         ).toBe(960_000)
     })
 
+    test("counts reviewer.opencode.timeoutSeconds too", () => {
+        expect(
+            resolveFetchTimeoutMs({
+                reviewer: { opencode: { timeoutSeconds: 1100 } },
+                limits: { codexTimeoutSeconds: 400 },
+            })
+        ).toBe(1_160_000)
+    })
+
+    test("counts any reviewer block, including ones it doesn't name", () => {
+        expect(
+            resolveFetchTimeoutMs({
+                reviewer: {
+                    provider: "newrev",
+                    newrev: { timeoutSeconds: 1200 },
+                    broken: null,
+                },
+                limits: { codexTimeoutSeconds: 400 },
+            })
+        ).toBe(1_260_000)
+        expect(
+            resolveFetchTimeoutMs({
+                reviewer: "not-an-object",
+                limits: { codexTimeoutSeconds: 400 },
+            })
+        ).toBe(460_000)
+    })
+
+    test("counts reviewer.klaude.timeoutSeconds too", () => {
+        expect(
+            resolveFetchTimeoutMs({
+                reviewer: {
+                    claude: { timeoutSeconds: 200 },
+                    klaude: { timeoutSeconds: 1000 },
+                },
+                limits: { codexTimeoutSeconds: 400 },
+            })
+        ).toBe(1_060_000)
+    })
+
     test("picks the larger of reviewer and codex timeouts when both set", () => {
         expect(
             resolveFetchTimeoutMs({

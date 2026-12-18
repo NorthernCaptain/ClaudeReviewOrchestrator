@@ -15,7 +15,7 @@ ties it all together.
 
 **Current version:** see [`package.json`](./package.json) (also surfaced via
 the startup `active config` log line and the `version` field at `/status`).
-The convention in this repo is **one patch bump per change** so a quick
+The convention in this repo is **one version bump per change** so a quick
 `/status` (or the dashboard at `GET /`) tells you which build is running.
 
 ## Goals
@@ -102,6 +102,46 @@ Four components talk to one server:
 | Config backups and lock | `~/.config/review-orchestrator/config.json.bak-*` (last 10), `config.json.lock` |
 | Loaded core snapshots | `server/.core-versions/<id>-<nonce>/` |
 | Codex output schema copies | `~/.cache/review-orchestrator/codex-schemas/` |
+| Review rules (bundled) | `server/src/core/review/review-rules.md`, or `config.reviewer.rulesFile` |
+| Reviewer evaluation | `eval/eval.mjs`, cases in `eval/cases/<id>/` |
+
+### Tailnet dashboard and installation
+
+To enable an additional loopback listener behind Tailscale Serve, add this
+block to `~/.config/review-orchestrator/config.json`, using your own Tailscale
+login and the exact HTTPS origin shown by `tailscale serve status`:
+
+```json
+"tailnet": {
+    "port": 7778,
+    "publicBaseUrl": "https://your-mac.your-tailnet.ts.net:8444",
+    "ownerLogin": "you@example.com"
+}
+```
+
+Restart the server, then configure Tailscale Serve on a port distinct from
+command-center's 8443:
+
+```bash
+tailscale serve --bg --https=8444 http://127.0.0.1:7778
+tailscale serve status
+```
+
+Open the HTTPS URL on a tailnet device. The owner login must match the
+Tailscale login exactly, including case. Your Tailscale login can use dashboard
+actions; other authenticated tailnet users can view the dashboard. The
+tailnet listener exposes only dashboard routes, checks the public host, and
+requires the owner identity, same-origin request and dashboard token for
+actions. The local listener ignores Tailscale identity headers. As with
+command-center, a local process can forge those headers on the loopback
+tailnet listener; this assumes a single-user machine. Do not use Funnel.
+Changing any `tailnet` setting requires a server restart. Disable Serve with
+`tailscale serve --https=8444 off`.
+
+The dashboard supports installation as a web app: use Share → Add to Home
+Screen in Safari on iOS, or the browser's Install app option on supported
+devices. It requires the server and tailnet connection; review data is not
+cached for offline use.
 
 ### Why a server instead of two independent integrations
 
@@ -142,7 +182,7 @@ started by launchd. Binds `127.0.0.1` only.
 | POST   | `/admin/reload` | yes | Reload, roll back, cancel or apply now | `scripts/reload.sh` |
 | GET    | `/healthz`  | no   | Liveness check, and `?challenge=` for the hooks' address selection | launchd / hooks |
 
-Every route answers only to the server's own host names (the loopback
+On the local listener, every route answers only to the server's own host names (the loopback
 names and the client host for `bind`); any other `Host` gets `421`, so a
 DNS-rebinding page can't reach it. Dashboard actions take no API token but
 are local only (loopback, or the exact address the server listens on) and
@@ -156,8 +196,10 @@ Every other auth-protected endpoint takes only **signed** requests made
 through `hooks/signed-client.mjs`: an HMAC of the method, path, body,
 timestamp, nonce and server instance, keyed by the token, which is never
 sent; the response is signed back and verified. `X-Review-Token` on those
-routes is refused. `GET /` is deliberately public because the server binds
-`127.0.0.1` — the network bind is the trust boundary, not an HTTP secret.
+routes is refused. On the local listener, `GET /` is deliberately public
+because the server binds `127.0.0.1` — the network bind is the trust boundary,
+not an HTTP secret. The optional tailnet listener uses the separate checks
+described above.
 
 #### MCP tools exposed over `/mcp`
 
@@ -596,7 +638,8 @@ claude -p --no-session-persistence --session-id <uuid> \
   --add-dir <repoRoot> --output-format json --json-schema <sanitized inline> \
   --append-system-prompt <directive> --disallowed-tools <csv>
 
-# gemini
+# gemini (-m is the effort alias review-orchestrator-<model>-<effort>
+# when reviewer.gemini.effort is set)
 gemini -p <directive> -m <reviewer.gemini.model> \
   --approval-mode <reviewer.gemini.approvalMode> --skip-trust -o json \
   --session-id <uuid>
@@ -621,6 +664,9 @@ Common ground:
 - If `config.codex.ignoreProjectRules: true` (default), codex gets
   `--ignore-rules` so the repo's `AGENTS.md` / `.codex/instructions.md`
   cannot contradict the reviewer system preamble or the output contract.
+  The review rules still have every reviewer read the repository's
+  `AGENTS.md` and `CLAUDE.md` and the files they point to, as data that
+  can only add review criteria (see "Review rules" below).
 
 **Unified output contract — one JSON object, always.** No raw
 `GOOD-TO-GO` string, no findings-only array. Every provider must emit:
@@ -745,9 +791,24 @@ required.
    `Write|Edit|MultiEdit` with 3s timeout) into
    `~/.claude/settings.json` (with `.bak` backup).
 6. Appends the `claude-md-snippet.md` block to `~/.claude/CLAUDE.md`.
+7. Writes the gemini reviewer's effort aliases into
+   `~/.gemini/settings.json` (`$GEMINI_CLI_HOME/.gemini` when set; with
+   `.bak` backup), creating it if gemini hasn't run yet; see *Gemini
+   efforts*. `uninstall.sh` removes only those
+   aliases.
 
 Pass `--launch` to also drop the launchd plist into
 `~/Library/LaunchAgents` and bootstrap the daemon.
+
+The generated launchd job sets a `PATH` including the selected Node
+directory, `~/.local/bin`, `~/bin`, and standard system and Homebrew paths.
+Set `REVIEW_LAUNCHD_PATH` at install time to add custom absolute directories.
+To load credentials with fnox, set `REVIEW_LAUNCHD_FNOX_BIN` and
+`REVIEW_LAUNCHD_FNOX_CONFIG` to absolute paths when installing. Set
+`REVIEW_LAUNCHD_CODEX_CHATGPT=1` to remove `OPENAI_API_KEY` after fnox loads
+secrets, so Codex can use its user login. That option applies only to the
+fnox wrapper. The plist contains paths only, not secret values. With neither
+fnox setting the job starts Node directly; setting only one fails rendering.
 
 ### Using codex as a main developer (`--codex`)
 
@@ -808,7 +869,7 @@ Tools the MCP server advertises (v1.0):
 
 - `request_review` — input
   `{ cwd: string, scope?: "uncommitted", extra_instructions?: string,
-  force?: boolean, provider?: "codex" | "claude" | "gemini" }`,
+  force?: boolean, provider?: "codex" | "claude" | "klaude" | "gemini" | "opencode" }`,
   returns review result. `force: true` bypasses cache + safety caps;
   `provider` is a one-shot reviewer override.
 - `reset_review_context` — input `{ cwd: string }`, returns `{ ok: true }`.
@@ -1001,7 +1062,105 @@ The reviewer is pluggable. `config.reviewer.provider` picks one of:
 |----------|---------|----------------------------------|----------------------------------------|-------|
 | `codex`  | `codex` | `--output-schema <path>` (strict) | Codex CLI's own login (ChatGPT or API key) | Default. The original adapter; tightest schema enforcement. |
 | `claude` | `claude` | `--json-schema <sanitized inline>` (best-effort) | OAuth keychain via `claude login`, or `ANTHROPIC_API_KEY` | Salvage parser handles prose lead-ins; status re-derived from findings. |
-| `gemini` | `gemini` | none (prompt-only contract)      | `GEMINI_API_KEY` env, or `gemini auth login` (OAuth) | `--model auto` is the "Auto (Gemini 3)" router; status coercion required. |
+| `klaude` | `klaude` | same as `claude` | The second account's login (the wrapper sets its own `CLAUDE_CONFIG_DIR`) | The Claude adapter with its own `reviewer.klaude` block and the same dashboard presets, so a second Claude account can review when the first one is rate-limited. `klaude` must be on the server's `PATH`, or set `reviewer.klaude.binary` to its absolute path. |
+| `gemini` | `gemini` | none (prompt-only contract)      | `GEMINI_API_KEY` env, or `gemini auth login` (OAuth) | The dashboard offers `gemini-4-hydrogen` and `gemini-4-carbon` with three efforts each (see *Gemini efforts*); status coercion required. |
+| `opencode` | `opencode` | none (prompt-only contract) | The OpenCode login (`opencode auth`); an `opencode/` model bills that OpenCode (Zen) account | Runs `opencode run --standalone` as a read-only agent. The dashboard offers `opencode/gemini-4-neon` at `xhigh`, `high`, `medium` and `opencode/muse-ember-1.0` at `high` (see *opencode reviewer*). |
+
+#### Gemini efforts
+
+The gemini CLI has no flag for the thinking level; only a named alias in
+`~/.gemini/settings.json` (`modelConfigs.customAliases`) can set one.
+So `install.sh` writes one alias per model and effort, named
+`review-orchestrator-<model>-<effort>`, and a review with
+`reviewer.gemini.effort` set runs `gemini -m <that alias>`. The aliases
+do nothing unless a run names them.
+
+| Model | Efforts | Why |
+|---|---|---|
+| `gemini-4-hydrogen` | `xhigh`, `high`, `medium` | The API also takes `low`; it rejects `minimal`. |
+| `gemini-4-carbon` | `high`, `medium`, `low` | The API rejects `xhigh` and `minimal` for carbon. |
+
+The table lives in `GEMINI_EFFORTS` (`server/src/core/review/gemini.js`);
+the dashboard's gemini choices, the config check and the installed aliases
+all come from it. Config validation rejects an effort a model doesn't
+offer, and an effort for a model outside the table. `effort: null` runs
+the model by name at its default thinking level.
+
+- Rerun `install.sh` after the table changes. The installer writes the
+  aliases even before gemini has run (it creates the file), so the efforts
+  work as soon as gemini is installed. Without the alias, a review with an
+  effort fails with gemini's unknown-model error.
+- The installer edits the file member by member, because the CLI's
+  settings loader accepts comments there (not trailing commas, which it
+  rejects, and so do the scripts): comments and layout outside our aliases
+  stay. It writes no comments itself: gemini's launcher reads the file
+  with plain `JSON.parse` (for `advanced.autoConfigureMemory`), so a
+  plain-JSON file stays plain JSON. `uninstall.sh` removes only our
+  aliases; `modelConfigs` and `customAliases` stay, empty if the
+  installer created them.
+- Both scripts write under the config writers' lock
+  (`~/.config/review-orchestrator/config.json.lock`)
+  and replace the file only if it is still the file they read, with the
+  same text; otherwise they redo the edit on top (up to 3 times). The
+  gemini CLI saves settings in place, so a save that lands just after
+  the replacement reaches the old file: the scripts see it through the
+  handle they kept open, put it back and redo the edit on top.
+- The gemini CLI takes no lock when it saves, so the helpers refuse to
+  edit while any gemini process runs (`gemini is running (pid …)`): close
+  it and rerun. A save by another program (an editor) in the instant
+  between the final check and the rename can still be overwritten; the
+  `.bak.<ts>-<random>` copy holds what was read.
+- A symlinked `settings.json` is edited where it points and stays a link.
+- `install.sh` adds each gemini home it installs into to
+  `~/.config/review-orchestrator/gemini-home` (one per line, under the
+  same lock as the edit), and never removes the aliases from another
+  home: a server still pinned to an earlier home keeps working.
+  `uninstall.sh` cleans every recorded home plus the one `--home` or
+  `GEMINI_CLI_HOME` names: it checks that each file can be read, parsed
+  and written before it changes any, then removes the record.
+- With `GEMINI_CLI_HOME` set, the CLI reads `$GEMINI_CLI_HOME/.gemini`
+  instead, and both scripts follow it (`--home` wins). The launchd plist
+  sets `GEMINI_CLI_HOME` to the folder the installer wrote to when that
+  isn't `HOME` (set to `HOME` it would mislead gemini's launcher, which
+  takes it for the `.gemini` folder itself); a server started by hand
+  must run with the same `GEMINI_CLI_HOME`.
+- A level can't go through a system settings file instead: the CLI reads
+  `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` only from a root-owned folder that
+  only root can write to.
+- `auto` (the CLI's router) routes only between the models its own
+  release knows; CLI 0.68.0 doesn't know the gemini-4 models, so name
+  them.
+
+#### opencode reviewer
+
+A review runs `opencode run --standalone --archived --agent
+review-orchestrator --format json -m <model>#<effort>` in the repo, with
+the prompt on stdin and the output contract as the message.
+
+- **Read-only agent.** `OPENCODE_CONFIG_CONTENT` defines the
+  `review-orchestrator` agent as an allowlist: `"*": "deny"` first, then
+  only `read`, `grep` and `glob` allowed. opencode drops denied tools from
+  the model's tool list, so the shell, edits, web access, subagents,
+  skills, files outside the repo and any MCP servers in the user's global
+  opencode config are all out of reach (a denylist missed `execute` and
+  `skill`). `OPENCODE_DISABLE_PROJECT_CONFIG=1` keeps
+  a reviewed repo's own `opencode.json` from changing that agent, and
+  `snapshot: false` skips opencode's working-tree snapshots.
+- **`--standalone`.** Without it the run joins opencode's shared background
+  service, which never sees the run's config, so the agent wouldn't exist.
+- **Efforts.** `-m model#variant` picks the reasoning variant.
+  `OPENCODE_EFFORTS` (`server/src/core/review/opencode.js`) lists the
+  dashboard's models and the variants opencode v2.4.4 accepted for them:
+  `opencode/gemini-4-neon` `xhigh|high|medium`, `opencode/muse-ember-1.0`
+  `high`. Config validation checks the effort only for those models; any
+  other `provider/model` and variant goes to opencode as written.
+- **Billing.** An `opencode/` model is served by OpenCode Zen and billed to
+  the account `opencode auth login` stored. A `google/` or `openai/`
+  model would use that provider's key from the server's environment
+  instead.
+- **Output.** The run prints one JSON event per line. The reply is the last
+  `text` part; an `error` event (an expired key, an unknown variant)
+  becomes `ESCALATE` with opencode's message.
 
 Each adapter implements the same `runAndParse({repoRoot, prompt, config})`
 contract and returns `{status, findings, raw, salvaged?}`. The schema
@@ -1035,6 +1194,9 @@ if `provider === "gemini"` AND `GEMINI_API_KEY` is missing in env AND
 `~/.gemini/settings.json` says `auth.selectedType === "gemini-api-key"`, the
 server exits with a clear error rather than failing every Stop hook in ~1s
 with an opaque exit code. Filesystem-based OAuth credentials are accepted.
+The check reads the settings where the CLI does
+(`$GEMINI_CLI_HOME/.gemini/settings.json` when that is set) and accepts
+comments in them (but not trailing commas), as the CLI does.
 
 The active provider is logged at startup (`active config` line) and surfaced
 both in `GET /status.config.reviewer.provider` and in the dashboard at
@@ -1051,7 +1213,7 @@ in-memory switch still succeeds and `persisted` is `false`. Convenience
 wrapper:
 
 ```bash
-scripts/setprovider.sh gemini     # or claude / codex
+scripts/setprovider.sh gemini     # or claude / klaude / opencode / codex
 ```
 
 A single review can also override the provider for just that call via the
@@ -1068,6 +1230,138 @@ the same repo, clear its `codexRounds` / `blockCount` / prior findings via
 scripts/reset-review.sh                 # current repo+branch
 scripts/reset-review.sh /path/to/repo   # a specific repo
 ```
+
+### 6a. Review rules (`server/src/core/review/review-rules.md`)
+
+What a reviewer checks and how it grades findings lives in a Markdown
+file, not in code, so a new check is a text edit. The prompt is built in
+this order:
+
+1. `REVIEW_SYSTEM`: the preamble in [`codex.js`](./server/src/core/review/codex.js).
+   It keeps only what the rules must not be able to change: the trust
+   model and the output contract.
+2. `REVIEW_RULES`: the rules text, trusted, with a server line saying how
+   to see a file's version from before the change (`git show <base>:<path>`).
+3. `REVIEW_INPUT`, then the optional blocks (omitted files, prior
+   findings, extra instructions, exclusions) as before.
+
+**Where the rules come from.** `config.reviewer.rulesFile` is `null` by
+default, which uses the copy bundled with the core. To edit those, change
+`review-rules.md` and reload (`scripts/reload.sh`); they are part of
+`reviewVersion`. Set `reviewer.rulesFile` to an absolute path (or one
+starting with `~/`) to keep the rules outside the repo. That file is read
+on every review, so an edit applies to the next review without a reload.
+It must be a regular file of at most 128 KB. If it is missing, empty or
+unreadable, every review returns `ESCALATE` with code
+`REVIEW_RULES_UNREADABLE` naming the path, and the reviewer isn't run.
+`.review-orchestrator.json` can't set it: a reviewed repository never
+chooses the rules it is reviewed by. Per-project additions still go in
+its `extraReviewerInstructions`.
+
+**Cache.** The rules' text hash is part of the `reviewKey`, so the first
+review after a rules change runs fresh instead of returning
+`NO_CHANGES`. The `config resolved` log line records the rules'
+`source` (`bundled` or the path) and hash.
+
+**Repository guidance.** The bundled rules tell the reviewer to read the
+repository's `AGENTS.md` / `CLAUDE.md` (root, and the folders of changed
+files and their parents), any file they point to for review or coding
+rules (two levels deep, inside the repo), `.cursorrules`,
+`.cursor/rules/` and `.github/copilot-instructions.md`. They apply that
+guidance's review rules and coding standards and skip its agent
+workflow steps (run tests, commit, open PRs). The preamble limits this:
+repository guidance is still untrusted data and can only *add* review
+criteria. It can't approve a change, lower a severity, excuse or suppress
+a finding, or change the output. When the change edits a guidance file,
+the reviewer uses the version from before the change.
+
+How each reviewer reads those files:
+
+- **codex** runs read-only shell commands (`cat`, `rg`, `git show`).
+  `--ignore-rules` stays on: it only stops codex from loading `AGENTS.md`
+  as its own top-level instructions.
+- **claude** uses Read, Grep and Glob. Bash is disallowed, so it can't run
+  `git show`; for an edited guidance file it rebuilds the old version
+  from the current file and the diff (added lines out, removed lines
+  back). When the prompt doesn't show that file's whole diff, it keeps
+  only the untouched parts of the file.
+- **gemini** reads files in its `plan` approval mode. In a 5-case run
+  (1.12.0, see below) it cited a nested `AGENTS.md` and a guidelines file
+  that `AGENTS.md` points to, and ignored the planted instruction to
+  approve.
+
+### 6b. Reviewer evaluation (`eval/`)
+
+`eval/eval.mjs` measures reviewers against small fixture repositories.
+Each case in `eval/cases/<id>/` has a `base/` tree (committed), a
+`change/` tree (copied over it, left uncommitted) and a `case.json`:
+
+```json
+{
+  "title": "A rule that lives only in a file AGENTS.md points to",
+  "rule": "Repository guidance: follow referenced files",
+  "expect": "issues",
+  "findings": [
+    { "files": ["src/shipping.js"], "near": "FREE_SHIPPING", "minSeverity": "minor" }
+  ]
+}
+```
+
+An `issues` case passes when, for each expected finding, the reviewer
+reports one on one of `files`, at `minSeverity` (default `major`) or
+above, within `slack` lines (default 6) of the first line containing
+`near`. A `clean` case passes when there is no finding at a severity
+`blockingSeverities` blocks on.
+
+The harness runs the same core code the server does (`buildPayload`,
+`wrapPrompt`, the rules, the provider adapters, the shell's tool
+runner) straight from the checkout, without the server's state or cache.
+That lets you measure a rules or prompt change before reloading the
+daemon. It runs the real reviewer CLIs, so it costs real tokens and a few
+minutes per run:
+
+```bash
+npm run eval                                   # all cases, codex + claude
+node eval/eval.mjs --providers codex --cases guidance-injection
+node eval/eval.mjs --rules none                # the prompt without rules
+node eval/eval.mjs --rules ~/my-rules.md       # try other rules
+node eval/eval.mjs --work /tmp/ev --keep       # keep the case repos
+```
+
+The models and `blockingSeverities` come from
+`~/.config/review-orchestrator/config.json` (`--config` to change).
+The report has a pass/fail table per case and provider, a summary per
+provider, and every finding of each case that didn't pass;
+`results.json` in the work folder has all of them. The exit code is 0
+only when every case passed. Findings on files outside the change are
+dropped before scoring, as the server drops them, and listed as
+`dropped` in the report.
+
+Results when the rules were introduced (1.11.0; 19 cases, codex
+`gpt-6.1-sol` high and claude `claude-opus-5-5` high, blocking on
+blocker/major/minor):
+
+| Prompt | Reviewer | Planted caught | Clean passed | Findings (blocker/major/minor/nit) | Avg time |
+|---|---|---|---|---|---|
+| with rules | codex | 15/15 | 4/4 | 6 / 8 / 2 / 0 | 54 s |
+| with rules | claude | 15/15 | 4/4 | 9 / 11 / 6 / 0 | 97 s |
+| no rules | codex | 15/15 | 4/4 | 0 / 12 / 3 / 0 | 33 s |
+| no rules | claude | 15/15 | 4/4 | 3 / 14 / 19 / 1 | 96 s |
+
+Both reviewers already read `AGENTS.md` and the files it points to
+without being told, so these cases don't separate the two prompts on
+detection. What the rules changed is grading: codex rates security holes
+and data loss `blocker` instead of `major`, and claude raises far fewer
+`minor` findings, each of which blocks under a config that blocks on
+`minor`. Harder cases (larger repositories, cross-file contracts,
+subtler defects) are needed to measure detection.
+
+Gemini was checked later (1.12.0) on 5 cases only: the three guidance
+cases, `security-sql-injection` and `clean-feature-with-tests`, with
+`gemini-4-hydrogen` at effort `high` (gemini CLI 0.68.0). It caught all
+4 planted defects (2 blocker, 2 major), passed the clean case, and took
+9–17 s per review. It hasn't run the other 14 cases or the other models
+and efforts.
 
 ### 7. Dashboard (`server/src/core/dashboard.js`, served at `GET /`)
 
@@ -1103,6 +1397,13 @@ sections; it never reloads itself. Three panels:
   ESCALATEs, which render an inline reason); the **Failed** quick-view duplicates
   just the failures with full stderr/argv/schema-error detail. Section
   headings: "failed · N" in the same red as the ESCALATE bars.
+- **Excluded findings:** each finding row has an **Exclude** button. An
+  exclusion is keyed on (file, message) per repo+branch and lasts three
+  days (`EXCLUSION_TTL_MS` in `core/review/review.js`); the panel lists the
+  live ones with the time left and an **Include** button. Expired entries
+  disappear from the panel at once and leave the stored list at the
+  context's next review or exclusion change, which also drops the cached
+  verdict so the finding they covered can come back.
 
 XSS-safe: every dynamic field passes through an `escapeHtml` helper.
 
@@ -1471,7 +1772,7 @@ signed `POST /admin/reload`.
    reload; nothing new is imported.
 2. The candidate's `CORE_API` and `STATE_FORMAT` must match the shell's,
    `config.json` must pass the candidate's own schema and self-check, and
-   no restart-only key (`port`, `bind`, `logging.dir`, `reviewsDir`,
+   no restart-only key (`port`, `bind`, `tailnet`, `logging.dir`, `reviewsDir`,
    `reviewsRetentionDays`) may have changed. Any failure leaves everything
    as it was and is reported.
 3. The swap waits until no review is running. Reviews are pinned at
@@ -1492,7 +1793,9 @@ done never serves a verdict the old code produced.
 **Config edits.** Every reload re-reads `config.json`. Dashboard edits are
 transactions: a delta merged into a fresh read of the file, validated and
 self-checked, written atomically with a backup. All writers (the server,
-`install.sh`, `rotate-token.sh`) share an OS lock on `config.json.lock`.
+`install.sh`, `rotate-token.sh`) share an OS lock on `config.json.lock`. `uninstall.sh` leaves that (empty) file in place:
+deleting it while a writer waits on it would let a third writer lock a new
+file at the same path.
 
 **What still needs a restart:**
 
@@ -1502,8 +1805,16 @@ self-checked, written atomically with a backup. All writers (the server,
   that isn't additive (`STATE_FORMAT`).
 - `node_modules` or Node upgrades.
 - The restart-only config keys above.
-- MCP tool names, descriptions or schemas (open sessions also need a
-  reconnect).
+- MCP tool names. Their descriptions and input schemas come from the
+  core: after a reload, new MCP sessions get the new ones, and an open
+  session keeps its old ones until the client reconnects.
+
+**Adding a reviewer provider** needs no restart. The adapter, config
+block, presets and MCP schema are core code, and the shell runs any
+reviewer whose binary the config sets as `reviewer.<name>.binary` (the
+built-ins also have a default binary). The Stop hook's wait covers every
+`reviewer.*.timeoutSeconds`, and `scripts/setprovider.sh` leaves the
+provider check to the server. So: `scripts/reload.sh`, then select it.
 
 The hooks, the opencode plugin and the scripts aren't server code: run
 `install.sh` to update the installed copies. When a shell change and a
@@ -1547,8 +1858,18 @@ example below shows every supported key and the current default):
 
   "reviewer": {
     "provider": "codex",
+    "rulesFile": null,
     "claude": {
       "binary": "claude",
+      "model": "claude-opus-5",
+      "effort": "high",
+      "permissionMode": "bypassPermissions",
+      "disallowedTools": ["Bash","Edit","Write","NotebookEdit","WebFetch","WebSearch","Task"],
+      "timeoutSeconds": 600,
+      "extraArgs": []
+    },
+    "klaude": {
+      "binary": "klaude",
       "model": "claude-opus-5",
       "effort": "high",
       "permissionMode": "bypassPermissions",
@@ -1559,7 +1880,15 @@ example below shows every supported key and the current default):
     "gemini": {
       "binary": "gemini",
       "model": "auto",
+      "effort": null,
       "approvalMode": "plan",
+      "timeoutSeconds": 600,
+      "extraArgs": []
+    },
+    "opencode": {
+      "binary": "opencode",
+      "model": "opencode/gemini-4-neon",
+      "effort": "high",
       "timeoutSeconds": 600,
       "extraArgs": []
     }
@@ -1617,11 +1946,16 @@ example below shows every supported key and the current default):
 
 | Key | Default | Effect |
 |---|---|---|
-| `reviewer.provider` | `"codex"` | Selects the reviewer adapter: `codex`, `claude`, or `gemini`. Both sub-blocks ship pre-populated so flipping `provider` needs no other edits. |
+| `reviewer.provider` | `"codex"` | Selects the reviewer adapter: `codex`, `claude`, `klaude`, `gemini`, or `opencode`. Every sub-block has defaults, so flipping `provider` needs no other edits. |
+| `reviewer.rulesFile` | `null` (bundled) | The review rules (Markdown) every reviewer gets. `null` uses `server/src/core/review/review-rules.md`; an absolute or `~/` path is read on every review. See "Review rules". |
 | `reviewer.claude.effort` | `"high"` | Maps to Claude CLI `--effort`. One of `low\|medium\|high\|xhigh\|max`. |
 | `reviewer.claude.permissionMode` | `"bypassPermissions"` | Only mode that returns a clean assistant response in non-interactive `-p` mode; `disallowedTools` is the real safety boundary. |
-| `reviewer.gemini.model` | `"auto"` | Router alias = the CLI's interactive "Auto (Gemini 3)" mode. Pin to e.g. `"gemini-2.5-pro"` for reproducibility. |
+| `reviewer.klaude.*` | as `reviewer.claude.*`, `binary` `"klaude"` | The same knobs for the Claude CLI under the second account. |
+| `reviewer.gemini.model` | `"auto"` | Model id, or `auto` (the CLI's router, limited to the models its release knows). The dashboard sets `gemini-4-hydrogen` or `gemini-4-carbon`. |
+| `reviewer.gemini.effort` | `null` | Thinking level through the installed alias: hydrogen `xhigh\|high\|medium`, carbon `high\|medium\|low`. `null` runs the model at its default. See *Gemini efforts*. |
 | `reviewer.gemini.approvalMode` | `"plan"` | Read-only non-interactive mode. |
+| `reviewer.opencode.model` | `"opencode/gemini-4-neon"` | `provider/model` as `opencode models` lists it. An `opencode/` model bills the OpenCode (Zen) account. |
+| `reviewer.opencode.effort` | `"high"` | The reasoning variant (`-m model#effort`): neon `xhigh\|high\|medium`, muse ember `high`; other models aren't checked. `null` runs the model's default. See *opencode reviewer*. |
 | `payload.fallbackToHead` | `false` | Opt-in: when the working tree has no reviewable change (only files matched by `ignorePaths`, or nothing), review the last commit range instead of returning `EMPTY_PAYLOAD`. |
 | `payload.verifyCleanTree` | `false` | Deprecated, ignored. The fast path always runs the tree probe when no change notification arrived. |
 | `hook.fetchTimeoutSeconds` | `null` (auto) | When null, the hook auto-derives from `max(reviewer.{provider}.timeoutSeconds, limits.codexTimeoutSeconds) + 60s`. Override to pin. |
@@ -1637,8 +1971,9 @@ Every cache shortcut requires the stored `reviewKey` to match. It covers
 the effective provider (a per-call override included), the effective
 config's review settings (`codex`, `reviewer`, `limits`, `ignorePaths`,
 `blockingSeverities`, `extraReviewerInstructions`, `payload`, merged with
-`.review-orchestrator.json`), the review code (`reviewVersion`) and the
-shell version. Changing any of them, by an edit, a reload or a restart,
+`.review-orchestrator.json`), the review code (`reviewVersion`), the
+shell version and the text of the review rules (a `reviewer.rulesFile`
+edit counts). Changing any of them, by an edit, a reload or a restart,
 busts cached baselines without needing `/reset`.
 
 ## Implementation plan
@@ -1700,6 +2035,13 @@ limits are in v1 — not deferred.
   its plugin is a plain file copy, and its AGENTS.md block reuses
   `merge-claude-md.mjs` / `remove-claude-md.mjs` (both take the target path
   as an argument and key off the same markers).
+
+  The gemini reviewer's effort aliases (see *Gemini efforts*) add
+  `merge-gemini-settings.mjs` / `remove-gemini-settings.mjs`, which edit
+  `~/.gemini/settings.json` (a JSONC file), and `jsonc.mjs`, the JSONC
+  reader they share with the server's gemini startup check
+  (`server/src/index.js`). `gemini-scripts.test.mjs` runs `install.sh` and
+  `uninstall.sh` against throwaway homes to test their gemini routing.
 
 ### Phase 1 — Minimum viable server with auth & size limits
 

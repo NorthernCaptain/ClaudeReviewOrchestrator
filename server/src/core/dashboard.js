@@ -13,6 +13,11 @@
 // <details>/<summary> so no JS at all.
 
 import { REVIEWER_PRESETS } from "./provider.js"
+import {
+    EXCLUSION_TTL_MS,
+    activeExclusions,
+    exclusionExpiresAt,
+} from "./review/review.js"
 
 const STATUS_COLORS = {
     GOOD_TO_GO: "#4ade80",
@@ -691,7 +696,13 @@ export const renderInFlight = (inFlight = []) =>
 
 // Inline dashboard controls (v0.1.35). Provider and model controls live
 // directly in the active-config grid; this bar only holds context actions.
-const VALID_PROVIDER_OPTIONS = ["codex", "claude", "gemini"]
+const VALID_PROVIDER_OPTIONS = [
+    "codex",
+    "claude",
+    "klaude",
+    "gemini",
+    "opencode",
+]
 
 export const renderControls = (_currentProvider, contexts = []) => {
     const sorted = [...(contexts ?? [])].sort((a, b) =>
@@ -856,7 +867,7 @@ export const renderReloadPanel = (shell, { maxWaitMinutes = 5 } = {}) => {
 // grouped by context (v1.1.11). Earlier this followed the Reset
 // selector and showed only one context's list, which silently hid
 // exclusions in every other context.
-export const renderExclusionsPanel = (contexts = []) => {
+export const renderExclusionsPanel = (contexts = [], now = Date.now()) => {
     const sorted = [...(contexts ?? [])].sort((a, b) =>
         String(a.key ?? "").localeCompare(String(b.key ?? ""))
     )
@@ -868,7 +879,7 @@ export const renderExclusionsPanel = (contexts = []) => {
         exclusionsByKey.set(c.key, list)
         totalCount += list.length
     }
-    const body = renderExclusionsBody(exclusionsByKey)
+    const body = renderExclusionsBody(exclusionsByKey, now)
     const dataIsland = JSON.stringify(
         Object.fromEntries(exclusionsByKey),
         null,
@@ -900,11 +911,19 @@ const escapeForScriptText = (s) =>
         .replace(/\u2028/g, "\\u2028")
         .replace(/\u2029/g, "\\u2029")
 
+// Mirrored by ttlLabel in the client script.
+export const formatTimeLeft = (ms) => {
+    const hours = Math.floor(ms / 3600000)
+    if (hours < 1) return "<1h left"
+    if (hours < 24) return `${hours}h left`
+    return `${Math.floor(hours / 24)}d ${hours % 24}h left`
+}
+
 // Renders the inner body across every context that has at least one
 // exclusion. Empty contexts are skipped so the panel doesn't fill up
 // with "no exclusions" placeholders. `exclusionsByKey` is a Map (or
 // plain object via Object.entries) of contextKey -> entry[].
-const renderExclusionsBody = (exclusionsByKey) => {
+const renderExclusionsBody = (exclusionsByKey, now = Date.now()) => {
     const entries =
         exclusionsByKey instanceof Map
             ? [...exclusionsByKey.entries()]
@@ -931,6 +950,9 @@ const renderExclusionsBody = (exclusionsByKey) => {
                         `data-action="remove">Include</button>` +
                         `<code class="exc-file">${file}</code>` +
                         `<span class="exc-msg">${msg}</span>` +
+                        `<span class="exc-ttl">${escapeHtml(
+                            formatTimeLeft(exclusionExpiresAt(e) - now)
+                        )}</span>` +
                         `</div>`
                     )
                 })
@@ -1358,7 +1380,7 @@ section.compact > h2 { margin-bottom: 8px; }
   align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; }
 .charts-row .pie-wrap .label { color: var(--muted); font-size: 11px;
   text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600;
-  text-align: center; }
+  text-align: center; max-width: 100%; overflow-wrap: anywhere; }
 /* Dashboard controls bar (provider switcher + reset). */
 .controls { display: flex; gap: 16px; align-items: center; flex-wrap: wrap;
   margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
@@ -1433,13 +1455,15 @@ section.compact > h2 { margin-bottom: 8px; }
 .exc-row .exc-file { font-family: ui-monospace, SFMono-Regular, Menlo,
   monospace; font-size: 11px; color: var(--muted); }
 .exc-row .exc-msg { flex: 1 1 auto; }
+.exc-row .exc-ttl { flex: 0 0 auto; white-space: nowrap; font-size: 11px;
+  color: var(--muted); }
 .exclusions .empty { color: var(--muted); font-size: 12px;
   font-style: italic; }
 @media (max-width: 720px) {
   .config-row { flex-direction: column; }
   .inflight-slot { border-left: 0; border-top: 2px solid var(--accent);
     padding-left: 0; padding-top: 12px; flex: 0 0 auto; }
-  .charts-row .pie-wrap { align-self: center; flex: 0 0 auto; }
+  .charts-row .pie-wrap { align-self: center; flex: 0 1 360px; max-width: 100%; }
 }
 /* In-flight rows */
 #inflight-body { display: flex; flex-direction: column; gap: 8px; }
@@ -1518,6 +1542,21 @@ pre.stderr-error { background: rgba(239, 68, 68, 0.12);
 .empty { color: var(--muted); padding: 8px 0; font-style: italic; }
 footer { color: var(--muted); font-size: 11px; text-align: center;
   margin-top: 32px; }
+@media (max-width: 720px) {
+  main { padding: 16px max(12px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+  header { flex-direction: column; gap: 4px; }
+  section { padding: 12px; }
+  summary, details.fail > summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 24px; gap: 6px 10px; }
+  summary > * { min-width: 0; overflow-wrap: anywhere; }
+  summary::after { grid-column: 3; grid-row: 1; }
+  details:not(.fail) > summary > .count { grid-column: 1 / 3; overflow-wrap: normal; }
+  .reason { white-space: normal; }
+  .kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .kv dd, .loc, .repo, .msg, .suggest { overflow-wrap: anywhere; }
+  button, select, summary { min-height: 44px; }
+  select { font-size: 16px !important; max-width: 100%; }
+  .controls .control { max-width: 100%; flex-wrap: wrap; }
+}
 `
 
 export const renderDashboard = ({
@@ -1533,8 +1572,15 @@ export const renderDashboard = ({
     // per-server-start token every dashboard action sends back.
     shell = null,
     csrfToken = "",
+    readOnly = false,
     maxWaitMinutes = 5,
+    now = Date.now(),
 } = {}) => {
+    // Expired exclusions may still sit in state until the context's next
+    // review or mutation; the dashboard never shows them.
+    contexts = (contexts ?? []).map((c) =>
+        c ? { ...c, exclusions: activeExclusions(c.exclusions, now) } : c
+    )
     // Assign a stable id per record so chart bars can deep-link to the
     // matching row in the reviews table. Index is the position in the
     // newest-first list — chart reverses for display, but the id is
@@ -1602,12 +1648,18 @@ export const renderDashboard = ({
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Reviews">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>review-orchestrator</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${CSS}</style>
 </head>
-<body data-csrf="${escapeHtml(csrfToken)}" data-api="${DASHBOARD_API}" data-core-version="${escapeHtml(shell?.coreVersion ?? "")}" data-reload-stamp="${escapeHtml(reloadStamp(shell))}">
+<body data-csrf="${escapeHtml(csrfToken)}" data-read-only="${readOnly}" data-api="${DASHBOARD_API}" data-core-version="${escapeHtml(shell?.coreVersion ?? "")}" data-reload-stamp="${escapeHtml(reloadStamp(shell))}">
 <main>
+${readOnly ? '<div class="banner">Read-only access</div>' : ""}
 <div id="framed-banner" class="banner err" hidden>the dashboard can't be used inside a frame</div>
 <div id="stale-banner" class="banner" hidden>Dashboard updated to <code id="stale-version"></code> — <button id="stale-reload" class="btn" type="button">reload page</button></div>
 <header>
@@ -1624,7 +1676,7 @@ export const renderDashboard = ({
   </div>
   ${renderControls(config?.provider, contexts)}
   ${renderReloadPanel(shell, { maxWaitMinutes })}
-  ${renderExclusionsPanel(contexts)}
+  ${renderExclusionsPanel(contexts, now)}
 </section>
 
 <section aria-label="charts">
@@ -1678,6 +1730,7 @@ export const renderDashboard = ({
 // a manual collapse used to bring back the old #review-N hash and
 // auto-open the wrong row.
 (function () {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/service-worker.js").catch(function () {});
   function openTarget() {
     if (!location.hash) return
     var el
@@ -1774,6 +1827,12 @@ export const renderDashboard = ({
     if (banner) banner.hidden = false;
     document.querySelectorAll("main button, main select").forEach(function (el) {
       el.disabled = true;
+    });
+  }
+  function lockReadOnly() {
+    if (PAGE.readOnly !== "true") return;
+    document.querySelectorAll("main button, main select").forEach(function (el) {
+      if (el.id !== "stale-reload") el.disabled = true;
     });
   }
 
@@ -1922,6 +1981,7 @@ export const renderDashboard = ({
           curReload.replaceWith(freshReload);
         }
         if (FRAMED) lockFramed();
+        lockReadOnly();
         var shown = doc.body && doc.body.getAttribute("data-reload-stamp");
         if (shown !== null) lastStamp = shown;
       })
@@ -2115,8 +2175,19 @@ export const renderDashboard = ({
       'data-action="remove">Include</button>' +
       '<code class="exc-file">' + esc(e.file) + '</code>' +
       '<span class="exc-msg">' + esc(e.message) + '</span>' +
+      '<span class="exc-ttl">' + esc(ttlLabel(e, Date.now())) + '</span>' +
       '</div>'
     );
+  }
+  // Same result as formatTimeLeft(exclusionExpiresAt(e) - now); the
+  // dashboard tests run both on the same entries.
+  function ttlLabel(e, now) {
+    var exp = Number.isFinite(e && e.expiresAt) ? e.expiresAt
+      : Number.isFinite(e && e.excludedAt) ? e.excludedAt + ${EXCLUSION_TTL_MS} : 0;
+    var hours = Math.floor((exp - now) / 3600000);
+    if (hours < 1) return "<1h left";
+    if (hours < 24) return hours + "h left";
+    return Math.floor(hours / 24) + "d " + (hours % 24) + "h left";
   }
   function renderAllExclusions() {
     var body = document.getElementById("exclusions-body");
@@ -2257,6 +2328,7 @@ export const renderDashboard = ({
   });
 
   wireControls();
+  lockReadOnly();
   if (FRAMED) lockFramed();
   setInterval(tick, 1000);
   setInterval(poll, 2000);
@@ -2269,7 +2341,7 @@ export const renderDashboard = ({
 // GET / — the dashboard page. `getOptions` is read per request
 // ({ archive, config, store, summarize, version, startedAt, metrics,
 // inFlight }).
-export const createDashboardPageHandler = (getOptions) => (_req, res) => {
+export const createDashboardPageHandler = (getOptions) => (req, res) => {
     const {
         archive,
         config,
@@ -2306,7 +2378,8 @@ export const createDashboardPageHandler = (getOptions) => (_req, res) => {
             typeof inFlight === "function" ? inFlight() : (inFlight ?? []),
         contexts,
         shell,
-        csrfToken,
+        csrfToken: req.dashboardReadOnly ? "" : csrfToken,
+        readOnly: req.dashboardReadOnly === true,
         maxWaitMinutes: config?.reload?.maxWaitMinutes ?? 5,
     })
     res.setHeader("Content-Type", "text/html; charset=utf-8")

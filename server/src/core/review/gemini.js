@@ -6,7 +6,7 @@
 // Gemini CLI adapter for the reviewer.
 //
 // CLI surface verified against:
-//   $ gemini --version  → 0.43.0  (2026-05-22)
+//   $ gemini --version  → 0.43.0  (2026-05-22), 0.68.0 (2026-11-15)
 //   $ gemini --help     confirmed flags used here:
 //     -p, --prompt <text>             Non-interactive mode. The value is
 //                                     appended to stdin, so we put the
@@ -15,12 +15,13 @@
 //                                     (system preamble + payload + prior
 //                                     findings) over stdin to stay well
 //                                     under macOS ARG_MAX.
-//     -m, --model <id>                Model id, e.g. "gemini-2.5-pro",
-//                                     or the routing alias "auto" —
-//                                     same as the CLI's interactive
-//                                     "Auto (Gemini 3)" picker, which
-//                                     routes between gemini-3.1-pro
-//                                     and gemini-3-flash per task.
+//     -m, --model <id>                Model id, e.g. "gemini-4-hydrogen",
+//                                     the routing alias "auto" (the
+//                                     CLI's interactive "Auto" picker;
+//                                     it routes only between the models
+//                                     the CLI release knows), or a
+//                                     settings alias (see
+//                                     GEMINI_ALIAS_PREFIX).
 //     --approval-mode <mode>          Choices: default, auto_edit, yolo,
 //                                     plan. We use "plan" — it's
 //                                     non-interactive AND read-only, the
@@ -60,7 +61,53 @@
 //     plist's EnvironmentVariables block.
 
 import { randomUUID } from "node:crypto"
+import path from "node:path"
+import { StringDecoder } from "node:string_decoder"
 import { normalizeFindings } from "./codex.js"
+
+// The thinking levels each model offers as a review effort, strongest
+// first, as the Gemini API accepted them on 2026-11-15: neither model
+// takes `minimal`, and carbon has no `xhigh`.
+export const GEMINI_EFFORTS = Object.freeze({
+    "gemini-4-hydrogen": Object.freeze(["xhigh", "high", "medium"]),
+    "gemini-4-carbon": Object.freeze(["high", "medium", "low"]),
+})
+
+// The CLI has no flag for the thinking level. A named alias in
+// ~/.gemini/settings.json (modelConfigs.customAliases) can set one, so
+// install.sh writes an alias per model and effort, and a review names
+// it with -m. The prefix marks the aliases install.sh owns.
+export const GEMINI_ALIAS_PREFIX = "review-orchestrator-"
+
+export const geminiEffortAlias = (model, effort) =>
+    `${GEMINI_ALIAS_PREFIX}${model}-${effort}`
+
+// The efforts a model offers, or null (own keys only: a model named
+// "constructor" has none).
+export const geminiEffortsOf = (model) =>
+    Object.hasOwn(GEMINI_EFFORTS, model) ? GEMINI_EFFORTS[model] : null
+
+export const hasGeminiEffort = (model, effort) =>
+    geminiEffortsOf(model)?.includes(effort) ?? false
+
+// { alias: definition } for every model and effort in GEMINI_EFFORTS.
+export const geminiAliasDefinitions = () => {
+    const aliases = {}
+    for (const [model, efforts] of Object.entries(GEMINI_EFFORTS)) {
+        for (const effort of efforts) {
+            aliases[geminiEffortAlias(model, effort)] = {
+                extends: "chat-base",
+                modelConfig: {
+                    model,
+                    generateContentConfig: {
+                        thinkingConfig: { thinkingLevel: effort.toUpperCase() },
+                    },
+                },
+            }
+        }
+    }
+    return aliases
+}
 
 // Kept in sync with the JSON schema's category enum. Used to coerce
 // gemini's occasional creative category names ("correctness",
@@ -79,7 +126,7 @@ const ALLOWED_CATEGORIES = new Set([
 // equivalent, so this prompt-side contract is the ONLY thing keeping
 // the model from returning prose. Phrased to be unambiguous and short
 // (it goes on argv).
-const REVIEWER_DIRECTIVE =
+export const REVIEWER_DIRECTIVE =
     "Output contract (strict): your very FIRST output character MUST be " +
     "`{`. Do NOT write any words, headers, fences, or thinking out loud " +
     "before the JSON. The response is EXACTLY ONE JSON object matching " +
@@ -148,13 +195,29 @@ const extractFirstJsonObject = (s) => {
     return null
 }
 
+// The reviewer's environment: the server's, with REVIEW_ORCH_SKIP set so
+// a Stop hook the reviewer fires short-circuits (hooks/stop-review.mjs).
+// The reviewer runs in the reviewed repo, so a relative GEMINI_CLI_HOME
+// (the CLI's home override, where install.sh put the effort aliases)
+// is resolved against the server's own folder first.
+export const geminiEnv = (env = process.env, cwd = process.cwd()) => {
+    const out = { ...env, REVIEW_ORCH_SKIP: "1" }
+    const home = env.GEMINI_CLI_HOME
+    if (home && !path.isAbsolute(home)) {
+        out.GEMINI_CLI_HOME = path.resolve(cwd, home)
+    }
+    return out
+}
+
 export const buildGeminiArgs = ({ config, sessionId = randomUUID() }) => {
     const g = config.reviewer?.gemini ?? {}
+    const model = g.model ?? "auto"
+    // Config validation admits an effort only for a model that has it.
     const args = [
         "-p",
         REVIEWER_DIRECTIVE,
         "-m",
-        g.model ?? "auto",
+        g.effort ? geminiEffortAlias(model, g.effort) : model,
         "--approval-mode",
         g.approvalMode ?? "plan",
         "--skip-trust",
@@ -167,43 +230,46 @@ export const buildGeminiArgs = ({ config, sessionId = randomUUID() }) => {
     return args
 }
 
-export const runGemini = ({
+// Runs a reviewer CLI: the prompt on stdin, stdout capped at
+// maxStdoutBytes, a rolling stderr tail, and a kill at timeoutMs. Shared
+// by the prompt-contract adapters (gemini, opencode).
+//
+// keepLine(head), when given, filters stdout by line as it streams: it
+// sees each line's first KEEP_LINE_HEAD_CHARS characters (or the whole
+// line if shorter), and a line it rejects is dropped without being
+// buffered. Only kept lines count against maxStdoutBytes.
+export const KEEP_LINE_HEAD_CHARS = 256
+
+export const spawnReviewer = ({
+    binary,
+    args,
+    env,
     repoRoot,
     prompt,
-    config,
     spawn,
     now = Date.now,
-    sessionId,
+    timeoutMs,
+    maxStdoutBytes,
+    keepLine = null,
 }) =>
     new Promise((resolve, reject) => {
-        const args = buildGeminiArgs({ config, sessionId })
-        const binary = config.reviewer?.gemini?.binary ?? "gemini"
         const startedAt = now()
         let child
         try {
             child = spawn(binary, args, {
                 cwd: repoRoot,
                 stdio: ["pipe", "pipe", "pipe"],
-                // Mark the reviewer's process tree so any Stop hook it
-                // fires short-circuits instead of recursively calling
-                // the orchestrator (hooks/stop-review.mjs honors
-                // REVIEW_ORCH_SKIP).
-                env: { ...process.env, REVIEW_ORCH_SKIP: "1" },
+                env,
             })
         } catch (err) {
             reject(err)
             return
         }
 
-        const timeoutMs =
-            (config.reviewer?.gemini?.timeoutSeconds ??
-                config.limits?.codexTimeoutSeconds ??
-                240) * 1000
         // STDOUT is the contract (one JSON object, tiny). STDERR is
         // diagnostic chatter — tool output / reasoning — which can run to
         // megabytes on a large repo and must NOT kill the run. Cap stdout
         // (kill a runaway result); keep stderr as a bounded rolling tail.
-        const maxStdoutBytes = config.limits?.maxCodexOutputBytes ?? 1024 * 1024
         const STDERR_TAIL_BYTES = 64 * 1024
 
         let finished = false
@@ -237,6 +303,7 @@ export const runGemini = ({
             if (finished) return
             finished = true
             clearTimeout(timer)
+            if (keepLine) flushLine()
             resolve({
                 rawStdout: stdout,
                 rawStderr: stderr,
@@ -249,8 +316,7 @@ export const runGemini = ({
             })
         }
 
-        const appendStdout = (chunk) => {
-            const text = chunk.toString("utf8")
+        const appendKept = (text) => {
             const len = Buffer.byteLength(text, "utf8")
             if (stdoutBytes + len > maxStdoutBytes) {
                 if (!oversize) killChild("oversize")
@@ -259,6 +325,43 @@ export const runGemini = ({
             stdout += text
             stdoutBytes += len
         }
+
+        // The current line: its head while undecided, then whether it's
+        // kept (null until decided).
+        const decoder = new StringDecoder("utf8")
+        let head = ""
+        let keep = null
+        const flushLine = () => {
+            const tail = decoder.end()
+            if (keep === null) {
+                const rest = head + tail
+                if (rest !== "" && keepLine(rest)) appendKept(rest)
+            } else if (keep && tail !== "") {
+                appendKept(tail)
+            }
+        }
+        const appendFiltered = (chunk) => {
+            let text = decoder.write(chunk)
+            while (text !== "") {
+                const nl = text.indexOf("\n")
+                const piece = nl < 0 ? text : text.slice(0, nl + 1)
+                text = nl < 0 ? "" : text.slice(nl + 1)
+                if (keep === null) {
+                    head += piece
+                    if (nl >= 0 || head.length >= KEEP_LINE_HEAD_CHARS) {
+                        keep = keepLine(head)
+                        if (keep) appendKept(head)
+                        head = ""
+                    }
+                } else if (keep) {
+                    appendKept(piece)
+                }
+                if (nl >= 0) keep = null
+            }
+        }
+        const appendStdout = keepLine
+            ? appendFiltered
+            : (chunk) => appendKept(chunk.toString("utf8"))
 
         const appendStderrTail = (chunk) => {
             stderr += chunk.toString("utf8")
@@ -288,6 +391,128 @@ export const runGemini = ({
             }
         }
     })
+
+export const runGemini = ({
+    repoRoot,
+    prompt,
+    config,
+    spawn,
+    now = Date.now,
+    sessionId,
+}) =>
+    spawnReviewer({
+        binary: config.reviewer?.gemini?.binary ?? "gemini",
+        args: buildGeminiArgs({ config, sessionId }),
+        env: geminiEnv(),
+        repoRoot,
+        prompt,
+        spawn,
+        now,
+        timeoutMs:
+            (config.reviewer?.gemini?.timeoutSeconds ??
+                config.limits?.codexTimeoutSeconds ??
+                240) * 1000,
+        maxStdoutBytes: config.limits?.maxCodexOutputBytes ?? 1024 * 1024,
+    })
+
+// Bring a prompt-contract reply into the schema's shape: unknown
+// categories become "other", and a server-side public status the model
+// copied becomes GOOD_TO_GO or ISSUES. Mutates and returns `parsed`.
+export const coerceReviewShape = (parsed) => {
+    if (parsed && Array.isArray(parsed.findings)) {
+        for (const f of parsed.findings) {
+            if (
+                f &&
+                typeof f.category === "string" &&
+                !ALLOWED_CATEGORIES.has(f.category)
+            ) {
+                f.category = "other"
+            }
+        }
+    }
+
+    // Defense in depth: even with the directive spelling out only
+    // GOOD_TO_GO/ISSUES, the model occasionally returns a server-side
+    // public status (GOOD_TO_GO_WITH_NOTES, NO_CHANGES, …). Coerce to
+    // the schema-valid pair before ajv runs — the server's downstream
+    // derivePublicStatus() will re-derive the public form correctly.
+    if (parsed && typeof parsed.status === "string") {
+        const STATUS_COERCE = {
+            GOOD_TO_GO_WITH_NOTES: "ISSUES",
+            NO_PROGRESS_WITH_OPEN_ISSUES: "ISSUES",
+            NO_CHANGES: "GOOD_TO_GO",
+            ESCALATE: "ISSUES", // model says "escalate" → treat as ISSUES; server can re-classify
+        }
+        if (STATUS_COERCE[parsed.status]) {
+            parsed.status = STATUS_COERCE[parsed.status]
+        }
+    }
+
+    return parsed
+}
+
+// The first balanced JSON object in a reply that isn't JSON as a whole
+// (prose around it), parsed; undefined when there is none.
+export const salvageJsonObject = (text) => {
+    const candidate = extractFirstJsonObject(text)
+    if (candidate === null) return undefined
+    try {
+        return JSON.parse(candidate)
+    } catch {
+        return undefined
+    }
+}
+
+// A prompt-contract run's result: ESCALATE on a timeout or a runaway
+// stdout, else the parsed review. The parse is tried before the exit
+// code, because a CLI can exit non-zero after a valid review (same as
+// claude.js); a failed parse escalates with the exit code when it's
+// non-zero, else with the parse error.
+export const mapReviewerRun = ({
+    name,
+    raw,
+    timeoutSeconds,
+    maxStdoutBytes,
+    parse,
+}) => {
+    if (raw.timedOut) {
+        return {
+            status: "ESCALATE",
+            reason: `${name} timed out after ${timeoutSeconds}s`,
+            raw,
+        }
+    }
+    if (raw.oversize) {
+        return {
+            status: "ESCALATE",
+            reason: `${name} stdout exceeded ${maxStdoutBytes} bytes; killed (runaway result)`,
+            raw,
+        }
+    }
+    const parsed = parse()
+    if (parsed.ok) {
+        return {
+            status: parsed.value.status,
+            findings: parsed.value.findings,
+            salvaged: parsed.salvaged === true,
+            raw,
+        }
+    }
+    if (raw.exitCode !== 0) {
+        return {
+            status: "ESCALATE",
+            reason: `${name} exited with code ${raw.exitCode}${raw.signal ? ` (signal ${raw.signal})` : ""}`,
+            schemaError: parsed.error,
+            raw,
+        }
+    }
+    return {
+        status: "ESCALATE",
+        reason: `${name} output ${parsed.error.code}: ${parsed.error.message}`,
+        schemaError: parsed.error,
+        raw,
+    }
+}
 
 // Unwrap gemini's outer envelope and parse the assistant's reply as
 // review JSON. Envelope shape (from packages/core/dist/src/output/
@@ -380,15 +605,8 @@ export const parseGeminiOutput = (rawStdout, validator) => {
                 },
             }
         }
-        const candidate = extractFirstJsonObject(inner)
-        if (candidate !== null) {
-            try {
-                parsed = JSON.parse(candidate)
-                salvaged = true
-            } catch {
-                // fall through to error below
-            }
-        }
+        parsed = salvageJsonObject(inner)
+        salvaged = parsed !== undefined
         if (parsed === undefined) {
             return {
                 ok: false,
@@ -401,35 +619,7 @@ export const parseGeminiOutput = (rawStdout, validator) => {
         }
     }
 
-    if (parsed && Array.isArray(parsed.findings)) {
-        for (const f of parsed.findings) {
-            if (
-                f &&
-                typeof f.category === "string" &&
-                !ALLOWED_CATEGORIES.has(f.category)
-            ) {
-                f.category = "other"
-            }
-        }
-    }
-
-    // Defense in depth: even with the directive spelling out only
-    // GOOD_TO_GO/ISSUES, the model occasionally returns a server-side
-    // public status (GOOD_TO_GO_WITH_NOTES, NO_CHANGES, …). Coerce to
-    // the schema-valid pair before ajv runs — the server's downstream
-    // derivePublicStatus() will re-derive the public form correctly.
-    if (parsed && typeof parsed.status === "string") {
-        const STATUS_COERCE = {
-            GOOD_TO_GO_WITH_NOTES: "ISSUES",
-            NO_PROGRESS_WITH_OPEN_ISSUES: "ISSUES",
-            NO_CHANGES: "GOOD_TO_GO",
-            ESCALATE: "ISSUES", // model says "escalate" → treat as ISSUES; server can re-classify
-        }
-        if (STATUS_COERCE[parsed.status]) {
-            parsed.status = STATUS_COERCE[parsed.status]
-        }
-    }
-
+    parsed = coerceReviewShape(parsed)
     parsed = normalizeFindings(parsed)
 
     if (!validator(parsed)) {
@@ -464,55 +654,16 @@ export const runAndParse = async ({
         now,
     })
 
-    if (raw.timedOut) {
-        const sec =
+    return mapReviewerRun({
+        name: "gemini",
+        raw,
+        timeoutSeconds:
             config.reviewer?.gemini?.timeoutSeconds ??
             config.limits?.codexTimeoutSeconds ??
-            240
-        return {
-            status: "ESCALATE",
-            reason: `gemini timed out after ${sec}s`,
-            raw,
-        }
-    }
-    if (raw.oversize) {
-        const cap = config.limits?.maxCodexOutputBytes ?? 1024 * 1024
-        return {
-            status: "ESCALATE",
-            reason: `gemini stdout exceeded ${cap} bytes; killed (runaway result)`,
-            raw,
-        }
-    }
-
-    // Try the envelope BEFORE looking at the exit code — same rationale
-    // as claude.js: the CLI sometimes exits non-zero even on a
-    // successful review, and a schema-valid result IS the source of
-    // truth.
-    const parsed = parseGeminiOutput(raw.rawStdout, v)
-    if (parsed.ok) {
-        return {
-            status: parsed.value.status,
-            findings: parsed.value.findings,
-            salvaged: parsed.salvaged === true,
-            raw,
-        }
-    }
-
-    if (raw.exitCode !== 0) {
-        return {
-            status: "ESCALATE",
-            reason: `gemini exited with code ${raw.exitCode}${raw.signal ? ` (signal ${raw.signal})` : ""}`,
-            schemaError: parsed.error,
-            raw,
-        }
-    }
-
-    return {
-        status: "ESCALATE",
-        reason: `gemini output ${parsed.error.code}: ${parsed.error.message}`,
-        schemaError: parsed.error,
-        raw,
-    }
+            240,
+        maxStdoutBytes: config.limits?.maxCodexOutputBytes ?? 1024 * 1024,
+        parse: () => parseGeminiOutput(raw.rawStdout, v),
+    })
 }
 
 export const __defaults__ = { REVIEWER_DIRECTIVE }

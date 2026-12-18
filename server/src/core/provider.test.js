@@ -129,18 +129,67 @@ describe("handleSetReviewerPreset", () => {
         ])
     })
 
-    test("gemini: commits model and approval mode", async () => {
+    test("opencode: neon at xhigh, high, medium and muse ember at high", async () => {
+        expect(REVIEWER_PRESETS.opencode.map((p) => p.id)).toEqual([
+            "opencode/gemini-4-neon:xhigh",
+            "opencode/gemini-4-neon:high",
+            "opencode/gemini-4-neon:medium",
+            "opencode/muse-ember-1.0:high",
+        ])
+        expect(VALID_PROVIDERS).toContain("opencode")
         const tx = fakeTransaction()
         await handleSetReviewerPreset({
-            body: { preset: "gemini-3.5-flash:plan" },
+            body: { preset: "opencode/muse-ember-1.0:high" },
+            config: { reviewer: { provider: "opencode" } },
+            configTransaction: tx,
+        })
+        expect(tx.calls).toEqual([
+            [
+                [["reviewer", "opencode", "model"], "opencode/muse-ember-1.0"],
+                [["reviewer", "opencode", "effort"], "high"],
+            ],
+        ])
+    })
+
+    test("klaude: offers the claude presets and commits to reviewer.klaude", async () => {
+        expect(REVIEWER_PRESETS.klaude).toEqual(REVIEWER_PRESETS.claude)
+        const tx = fakeTransaction()
+        await handleSetReviewerPreset({
+            body: { preset: "claude-opus-5-5:high" },
+            config: { reviewer: { provider: "klaude" } },
+            configTransaction: tx,
+        })
+        expect(tx.calls).toEqual([
+            [
+                [["reviewer", "klaude", "model"], "claude-opus-5-5"],
+                [["reviewer", "klaude", "effort"], "high"],
+            ],
+        ])
+    })
+
+    test("gemini: commits model and effort", async () => {
+        const tx = fakeTransaction()
+        await handleSetReviewerPreset({
+            body: { preset: "gemini-4-carbon:low" },
             config: baseConfig(),
             configTransaction: tx,
         })
         expect(tx.calls).toEqual([
             [
-                [["reviewer", "gemini", "model"], "gemini-3.5-flash"],
-                [["reviewer", "gemini", "approvalMode"], "plan"],
+                [["reviewer", "gemini", "model"], "gemini-4-carbon"],
+                [["reviewer", "gemini", "effort"], "low"],
             ],
+        ])
+    })
+
+    test("gemini offers only hydrogen and carbon, three efforts each", () => {
+        expect(REVIEWER_PRESETS.gemini.map((p) => p.id)).toEqual([
+            "gemini-4-hydrogen:xhigh",
+            "gemini-4-hydrogen:high",
+            "gemini-4-hydrogen:medium",
+            "gemini-4-carbon:high",
+            "gemini-4-carbon:medium",
+            "gemini-4-carbon:low",
         ])
     })
 
@@ -182,7 +231,7 @@ describe("handleSetReviewerPreset", () => {
             expect.objectContaining({ id: "claude-sonnet-5:xhigh" })
         )
         expect(REVIEWER_PRESETS.gemini).toContainEqual(
-            expect.objectContaining({ id: "gemini-3.5-flash:plan" })
+            expect.objectContaining({ id: "gemini-4-hydrogen:high" })
         )
     })
 
@@ -190,9 +239,11 @@ describe("handleSetReviewerPreset", () => {
         const models = (provider) => [
             ...new Set(REVIEWER_PRESETS[provider].map((p) => p.model)),
         ]
-        // Codex offers only the GPT-6 generation: 6.1 Sol plus 6 Astra / Luna.
+        // Codex offers only the GPT-6 generation: 6.1 Sol / Terra plus
+        // 6 Astra / Luna.
         expect(models("codex")).toEqual([
             "gpt-6.1-sol",
+            "gpt-6.1-terra",
             "gpt-6-astra",
             "gpt-6-luna",
         ])
@@ -203,6 +254,7 @@ describe("handleSetReviewerPreset", () => {
         ])
         for (const model of [
             "gpt-6.1-sol",
+            "gpt-6.1-terra",
             "gpt-6-astra",
             "gpt-6-luna",
             "claude-opus-5-5",

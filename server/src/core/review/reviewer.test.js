@@ -3,6 +3,7 @@
  * Author: Leo Khramov
  */
 
+import { jest } from "@jest/globals"
 import {
     pickReviewer,
     providerCfg,
@@ -55,6 +56,46 @@ describe("pickReviewer", () => {
         expect(r.runAndParse).toBe(claudeRunAndParse)
     })
 
+    test("returns the claude adapter under the klaude block when provider=klaude", async () => {
+        const r = pickReviewer(
+            minimalConfig({ reviewer: { provider: "klaude" } })
+        )
+        expect(r.name).toBe("klaude")
+        expect(r.binary).toBe("klaude")
+        const args = r.buildArgs({
+            repoRoot: "/r",
+            config: {
+                reviewer: {
+                    claude: { model: "claude-opus-5" },
+                    klaude: { model: "claude-sonnet-5-5" },
+                },
+            },
+        })
+        expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-5-5")
+        expect(args).toContain("<reviewer-output-schema>")
+    })
+
+    test("klaude runAndParse runs the klaude binary", async () => {
+        const spawn = jest.fn(() => {
+            throw new Error("spawned")
+        })
+        const r = pickReviewer(
+            minimalConfig({
+                reviewer: { provider: "klaude", klaude: { binary: "kb" } },
+            })
+        )
+        await expect(
+            r.runAndParse({
+                repoRoot: "/r",
+                prompt: "x",
+                config: { reviewer: { klaude: { binary: "kb" } } },
+                schema: { validator: () => () => true, claudeText: "{}" },
+                spawn,
+            })
+        ).rejects.toThrow("spawned")
+        expect(spawn.mock.calls[0][0]).toBe("kb")
+    })
+
     test("returns gemini adapter when provider=gemini", () => {
         const r = pickReviewer(
             minimalConfig({ reviewer: { provider: "gemini" } })
@@ -101,16 +142,63 @@ describe("pickReviewer", () => {
         expect(g.binary).toBe("gemini")
     })
 
+    test("returns the opencode adapter when provider=opencode", async () => {
+        const r = pickReviewer(
+            minimalConfig({
+                reviewer: { provider: "opencode", opencode: { binary: "ob" } },
+            })
+        )
+        expect(r.name).toBe("opencode")
+        expect(r.binary).toBe("ob")
+        const args = r.buildArgs({
+            repoRoot: "/r",
+            config: {
+                reviewer: {
+                    opencode: {
+                        model: "opencode/muse-ember-1.0",
+                        effort: "high",
+                    },
+                },
+            },
+        })
+        expect(args[args.indexOf("-m") + 1]).toBe(
+            "opencode/muse-ember-1.0#high"
+        )
+        expect(
+            pickReviewer(minimalConfig({ reviewer: { provider: "opencode" } }))
+                .binary
+        ).toBe("opencode")
+        const spawn = jest.fn(() => {
+            throw new Error("spawned")
+        })
+        await expect(
+            r.runAndParse({
+                repoRoot: "/r",
+                prompt: "x",
+                config: { reviewer: { opencode: { binary: "ob" } } },
+                schema: { validator: () => () => true },
+                spawn,
+            })
+        ).rejects.toThrow("spawned")
+        expect(spawn.mock.calls[0][0]).toBe("ob")
+    })
+
     test("providerCfg resolves the right sub-object for each provider", () => {
         const cfg = {
             codex: { model: "gpt-5.5" },
             reviewer: {
                 claude: { model: "claude-opus-4-7" },
+                klaude: { model: "claude-sonnet-5-5" },
                 gemini: { model: "gemini-2.5-pro" },
+                opencode: { model: "opencode/gemini-4-neon" },
             },
         }
+        expect(providerCfg("opencode", cfg).model).toBe(
+            "opencode/gemini-4-neon"
+        )
         expect(providerCfg("codex", cfg).model).toBe("gpt-5.5")
         expect(providerCfg("claude", cfg).model).toBe("claude-opus-4-7")
+        expect(providerCfg("klaude", cfg).model).toBe("claude-sonnet-5-5")
         expect(providerCfg("gemini", cfg).model).toBe("gemini-2.5-pro")
     })
 

@@ -8,12 +8,14 @@ import {
     renderDashboard,
     createDashboardPageHandler,
     escapeHtml,
+    formatTimeLeft,
     __test__,
     DASHBOARD_API,
     reloadStamp,
     renderReloadPanel,
     renderVersions,
 } from "./dashboard.js"
+import { exclusionExpiresAt } from "./review/review.js"
 
 const {
     fmtMs,
@@ -31,8 +33,8 @@ const baseConfig = () => ({
     port: 7777,
     bind: "127.0.0.1",
     provider: "gemini",
-    model: "auto",
-    effortOrMode: "plan",
+    model: "gemini-4-hydrogen",
+    effortOrMode: "high",
     reviewerTimeoutSeconds: 600,
     hookFetchTimeoutSeconds: null,
     maxCodexRounds: 5,
@@ -609,6 +611,18 @@ describe("createDashboardPageHandler", () => {
         }
         return r
     }
+
+    test("read-only visitors receive no action token", () => {
+        const res = mkRes()
+        createDashboardPageHandler(() => ({ csrfToken: "secret" }))(
+            { dashboardReadOnly: true },
+            res
+        )
+        expect(res.body).toContain('data-csrf=""')
+        expect(res.body).toContain('data-read-only="true"')
+        expect(res.body).toContain("Read-only access")
+        expect(res.body).toContain('href="/manifest.webmanifest"')
+    })
 
     test("returns text/html with no-store", () => {
         const handler = createDashboardPageHandler(() => ({
@@ -1292,8 +1306,8 @@ describe("live updates (v0.1.37)", () => {
             version: "0.1.37",
             config: {
                 provider: "gemini",
-                model: "auto",
-                effortOrMode: "plan",
+                model: "gemini-4-hydrogen",
+                effortOrMode: "high",
             },
             records: [],
         })
@@ -1301,7 +1315,8 @@ describe("live updates (v0.1.37)", () => {
         expect(html).toContain('id="provider-select"')
         expect(html).toMatch(/<dd data-config-key="model"><select/)
         expect(html).toContain('id="reviewer-preset-select"')
-        expect(html).toContain("gemini-3.5-flash · plan")
+        expect(html).toContain("gemini-4-carbon · low")
+        expect(html).toMatch(/<option value="gemini-4-hydrogen:high" selected>/)
     })
 
     test("client script wires section refresh on in-flight count drop", () => {
@@ -1528,7 +1543,12 @@ describe("exclusions UI (v1.1)", () => {
                     branch: "main",
                     lastReviewedAt: 100,
                     exclusions: [
-                        { file: "a.js", message: "old issue", excludedAt: 7 },
+                        {
+                            file: "a.js",
+                            message: "old issue",
+                            excludedAt: 7,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
                     ],
                 },
             ],
@@ -1626,7 +1646,12 @@ describe("exclusions UI (v1.1)", () => {
                     branch: "main",
                     lastReviewedAt: 1,
                     exclusions: [
-                        { file: "x.js", message: "ax", excludedAt: 1 },
+                        {
+                            file: "x.js",
+                            message: "ax",
+                            excludedAt: 1,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
                     ],
                 },
                 {
@@ -1642,8 +1667,18 @@ describe("exclusions UI (v1.1)", () => {
                     branch: "main",
                     lastReviewedAt: 3,
                     exclusions: [
-                        { file: "y.js", message: "cy", excludedAt: 1 },
-                        { file: "z.js", message: "cz", excludedAt: 1 },
+                        {
+                            file: "y.js",
+                            message: "cy",
+                            excludedAt: 1,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
+                        {
+                            file: "z.js",
+                            message: "cz",
+                            excludedAt: 1,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
                     ],
                 },
             ],
@@ -1749,7 +1784,12 @@ describe("exclusions data island is parseable JSON (v1.1.1)", () => {
                     branch: "main",
                     lastReviewedAt: 1,
                     exclusions: [
-                        { file: "a.js", message: "noise", excludedAt: 7 },
+                        {
+                            file: "a.js",
+                            message: "noise",
+                            excludedAt: 7,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
+                        },
                     ],
                 },
             ],
@@ -1761,7 +1801,12 @@ describe("exclusions data island is parseable JSON (v1.1.1)", () => {
         // decoding. The OLD output `&quot;...&quot;` would crash here.
         const parsed = JSON.parse(raw)
         expect(parsed["/r|main"]).toEqual([
-            { file: "a.js", message: "noise", excludedAt: 7 },
+            {
+                file: "a.js",
+                message: "noise",
+                excludedAt: 7,
+                expiresAt: Number.MAX_SAFE_INTEGER,
+            },
         ])
     })
 
@@ -1782,6 +1827,7 @@ describe("exclusions data island is parseable JSON (v1.1.1)", () => {
                             file: "evil.js",
                             message: "</script><script>alert(1)</script>",
                             excludedAt: 1,
+                            expiresAt: Number.MAX_SAFE_INTEGER,
                         },
                     ],
                 },
@@ -2157,5 +2203,70 @@ describe("page script behaviour (fake DOM)", () => {
         expect(p.elements["framed-banner"].hidden).toBe(false)
         expect(p.controls.every((c) => c.disabled)).toBe(true)
         expect(boot().controls.every((c) => !c.disabled)).toBe(true)
+    })
+})
+
+describe("exclusion expiry in the dashboard", () => {
+    const HOUR = 60 * 60 * 1000
+    const DAY = 24 * HOUR
+
+    test("formatTimeLeft shows days and hours, hours, or under an hour", () => {
+        expect(formatTimeLeft(2 * DAY + 5 * HOUR + 10)).toBe("2d 5h left")
+        expect(formatTimeLeft(7 * HOUR)).toBe("7h left")
+        expect(formatTimeLeft(HOUR - 1)).toBe("<1h left")
+    })
+
+    test("expired entries are hidden; live ones show their time left", () => {
+        const now = 10 * DAY
+        const html = renderDashboard({
+            version: "x",
+            now,
+            contexts: [
+                {
+                    key: "/a|main",
+                    repoRoot: "/a",
+                    branch: "main",
+                    exclusions: [
+                        { file: "gone.js", message: "old", excludedAt: 0 },
+                        {
+                            file: "kept.js",
+                            message: "new",
+                            excludedAt: now - DAY,
+                        },
+                        { file: "x.js", message: "soon", expiresAt: now + 1 },
+                    ],
+                },
+            ],
+            records: [],
+        })
+        expect(html).toMatch(/id="exclusions-count" class="exc-count warn">2</)
+        expect(html).not.toContain("gone.js")
+        expect(html).toContain('<span class="exc-ttl">2d 0h left</span>')
+        expect(html).toContain('<span class="exc-ttl">&lt;1h left</span>')
+        expect(html).toContain("esc(ttlLabel(e, Date.now()))")
+    })
+
+    test("the client ttlLabel matches the server label for the same entries", () => {
+        const html = renderDashboard({ version: "x", records: [] })
+        const src = html.match(/function ttlLabel\(e, now\) \{[\s\S]*?\n {2}\}/)
+        expect(src).not.toBeNull()
+        const ttlLabel = new Function(`return ${src[0]}`)()
+        const now = 10 * DAY
+        const entries = [
+            { excludedAt: now - DAY },
+            { excludedAt: now - 3 * DAY + 5 * HOUR },
+            { expiresAt: now + 30 * 60 * 1000 },
+            { expiresAt: now + 3 * DAY, excludedAt: 0 },
+            { expiresAt: Infinity, excludedAt: now },
+            { expiresAt: NaN, excludedAt: now - 2 * DAY },
+            { expiresAt: "soon", excludedAt: "now" },
+            {},
+            null,
+        ]
+        for (const e of entries) {
+            expect(ttlLabel(e, now)).toBe(
+                formatTimeLeft(exclusionExpiresAt(e) - now)
+            )
+        }
     })
 })

@@ -11,6 +11,20 @@
 
 const REDACTED = "<redacted>"
 
+// A Claude CLI reviewer block (claude or klaude) for the summary.
+const claudeSummary = (c) =>
+    c
+        ? {
+              binary: c.binary,
+              model: c.model,
+              effort: c.effort,
+              permissionMode: c.permissionMode,
+              disallowedTools: c.disallowedTools,
+              timeoutSeconds: c.timeoutSeconds,
+              extraArgs: c.extraArgs,
+          }
+        : null
+
 // Strip secrets from the config object before exposing it. The auth
 // token is the obvious one; we also drop anything else that could
 // identify the user's home or hand-edited internals.
@@ -33,28 +47,28 @@ const redactConfig = (config) => {
         reviewer: config.reviewer
             ? {
                   provider: config.reviewer.provider,
-                  claude: config.reviewer.claude
-                      ? {
-                            binary: config.reviewer.claude.binary,
-                            model: config.reviewer.claude.model,
-                            effort: config.reviewer.claude.effort,
-                            permissionMode:
-                                config.reviewer.claude.permissionMode,
-                            disallowedTools:
-                                config.reviewer.claude.disallowedTools,
-                            timeoutSeconds:
-                                config.reviewer.claude.timeoutSeconds,
-                            extraArgs: config.reviewer.claude.extraArgs,
-                        }
-                      : null,
+                  rulesFile: config.reviewer.rulesFile ?? null,
+                  claude: claudeSummary(config.reviewer.claude),
+                  klaude: claudeSummary(config.reviewer.klaude),
                   gemini: config.reviewer.gemini
                       ? {
                             binary: config.reviewer.gemini.binary,
                             model: config.reviewer.gemini.model,
+                            effort: config.reviewer.gemini.effort ?? null,
                             approvalMode: config.reviewer.gemini.approvalMode,
                             timeoutSeconds:
                                 config.reviewer.gemini.timeoutSeconds,
                             extraArgs: config.reviewer.gemini.extraArgs,
+                        }
+                      : null,
+                  opencode: config.reviewer.opencode
+                      ? {
+                            binary: config.reviewer.opencode.binary,
+                            model: config.reviewer.opencode.model,
+                            effort: config.reviewer.opencode.effort ?? null,
+                            timeoutSeconds:
+                                config.reviewer.opencode.timeoutSeconds,
+                            extraArgs: config.reviewer.opencode.extraArgs,
                         }
                       : null,
               }
@@ -162,17 +176,11 @@ export const handleStatus = ({
 export const summarizeConfig = (config, version = null) => {
     const provider = config?.reviewer?.provider ?? "codex"
     const providerCfg =
-        provider === "claude"
-            ? config?.reviewer?.claude
-            : provider === "gemini"
-              ? config?.reviewer?.gemini
-              : config?.codex
+        provider === "codex" ? config?.codex : config?.reviewer?.[provider]
     const effortOrMode =
-        provider === "claude"
-            ? (providerCfg?.effort ?? null)
-            : provider === "gemini"
-              ? (providerCfg?.approvalMode ?? null)
-              : (providerCfg?.reasoningEffort ?? null)
+        provider === "codex"
+            ? (providerCfg?.reasoningEffort ?? null)
+            : (providerCfg?.effort ?? null)
     const hookCfg = config?.hook?.fetchTimeoutSeconds
     return {
         version,

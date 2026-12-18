@@ -270,6 +270,7 @@ describe("configChanges + baseHookLimitMs", () => {
         expect(RESTART_ONLY_KEYS).toEqual([
             "port",
             "bind",
+            "tailnet",
             "logging.dir",
             "reviewsDir",
             "reviewsRetentionDays",
@@ -1885,6 +1886,16 @@ describe("requiredHookWaitMs", () => {
                 reviewer: { ...defaults.reviewer, provider: "gemini" },
             })
         ).toBe(960_000)
+        expect(
+            requiredHookWaitMs({
+                ...defaults,
+                reviewer: {
+                    ...defaults.reviewer,
+                    provider: "klaude",
+                    klaude: { timeoutSeconds: 700 },
+                },
+            })
+        ).toBe(760_000)
         expect(
             requiredHookWaitMs({
                 reviewer: { provider: "claude" },

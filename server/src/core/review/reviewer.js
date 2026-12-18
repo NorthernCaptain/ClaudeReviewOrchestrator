@@ -4,7 +4,7 @@
  */
 
 // Reviewer provider picker. Maps config.reviewer.provider ("codex" |
-// "claude" | "gemini") to the matching adapter module exports. All
+// "claude" | "klaude" | "gemini" | "opencode") to the matching adapter module exports. All
 // modules implement the same runAndParse / buildArgs / wrapPrompt
 // contract so review.js can dispatch without provider-specific
 // branches.
@@ -16,6 +16,10 @@ import {
 } from "./codex.js"
 import { runAndParse as claudeRunAndParse, buildClaudeArgs } from "./claude.js"
 import { runAndParse as geminiRunAndParse, buildGeminiArgs } from "./gemini.js"
+import {
+    runAndParse as opencodeRunAndParse,
+    buildOpencodeArgs,
+} from "./opencode.js"
 
 // Default provider when config.reviewer is absent. Backwards-compatible
 // with installs predating the reviewer block — they keep using codex.
@@ -49,11 +53,30 @@ const PROVIDERS = {
                 sessionId: "<session>",
             }),
     },
+    // The Claude CLI under the second account: same adapter, its own
+    // config block (reviewer.klaude).
+    klaude: {
+        name: "klaude",
+        runAndParse: (opts) => claudeRunAndParse({ ...opts, name: "klaude" }),
+        buildArgs: ({ repoRoot, config }) =>
+            buildClaudeArgs({
+                repoRoot,
+                config,
+                schemaText: "<reviewer-output-schema>",
+                sessionId: "<session>",
+                name: "klaude",
+            }),
+    },
     gemini: {
         name: "gemini",
         runAndParse: geminiRunAndParse,
         buildArgs: ({ config }) =>
             buildGeminiArgs({ config, sessionId: "<session>" }),
+    },
+    opencode: {
+        name: "opencode",
+        runAndParse: opencodeRunAndParse,
+        buildArgs: ({ config }) => buildOpencodeArgs({ config }),
     },
 }
 
@@ -63,7 +86,9 @@ const PROVIDERS = {
 const BINARY_RESOLVERS = {
     codex: (config) => config?.codex?.binary ?? "codex",
     claude: (config) => config?.reviewer?.claude?.binary ?? "claude",
+    klaude: (config) => config?.reviewer?.klaude?.binary ?? "klaude",
     gemini: (config) => config?.reviewer?.gemini?.binary ?? "gemini",
+    opencode: (config) => config?.reviewer?.opencode?.binary ?? "opencode",
 }
 
 export const pickReviewer = (config, override = null) => {
@@ -84,7 +109,9 @@ export const pickReviewer = (config, override = null) => {
 // log + archive metadata) don't have to branch on provider name.
 export const providerCfg = (providerName, config) => {
     if (providerName === "claude") return config?.reviewer?.claude
+    if (providerName === "klaude") return config?.reviewer?.klaude
     if (providerName === "gemini") return config?.reviewer?.gemini
+    if (providerName === "opencode") return config?.reviewer?.opencode
     return config?.codex
 }
 

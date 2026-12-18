@@ -34,6 +34,9 @@ and the phased implementation plan — read it before making non-trivial changes
 core (review path under `core/review/`); `hooks/` contains shared Stop
 and PostToolUse hooks; `codex/skill/SKILL.md` supplies the installed review
 skill; and `install.sh --codex` wires Codex config, hooks, and the skill.
+`server/src/core/review/review-rules.md` holds the review rules every
+reviewer gets, and `eval/` measures reviewers against fixture repositories
+(`npm run eval`; it runs the real reviewer CLIs).
 
 `reviews/`, `node_modules/`, `coverage/`, `server/.core-versions/` and
 persisted runtime state are generated — do not commit them.
@@ -59,7 +62,7 @@ The server swaps its core and re-reads `config.json` without a restart
 - `authToken` and `auth.rotations` are owned by `config.json`; reloads and
   rollbacks never restore them. Config writers use `install/config-lock.mjs`.
 - Needs a restart: shell code, a `CORE_API` or `STATE_FORMAT` bump,
-  dependency or Node upgrades, the restart-only keys (`port`, `bind`,
+  dependency or Node upgrades, the restart-only keys (`port`, `bind`, `tailnet`,
   `logging.dir`, `reviewsDir`, `reviewsRetentionDays`), MCP tool schema
   changes. Hooks, plugin and scripts need `install.sh`.
 - Non-MCP callers never send the token: they use `hooks/signed-client.mjs`.

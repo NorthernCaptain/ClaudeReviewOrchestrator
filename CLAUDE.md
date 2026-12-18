@@ -59,6 +59,8 @@ server/src/                    // the shell: HTTP, auth, MCP transport,
     index.js                   // composition root: CORE_API, createCore
     review/                    // the review path (no UI imports)
       codex-output.schema.json // JSON Schema enforced via codex --output-schema
+      review-rules.md          // what reviewers check and how they grade
+eval/                          // reviewer evaluation: eval.mjs + fixture cases
 hooks/stop-review.mjs          // Node 24 Stop hook (not bash — no jq dep)
 hooks/notify-change.mjs        // Node 24 PostToolUse hook (shared Claude + codex)
 codex/skill/SKILL.md           // code-review-loop skill — installed into ~/.codex/skills
@@ -117,8 +119,10 @@ restart (README "Hot reload", `docs/hot-reload-plan.md`). Keep that true:
   (the OS lock, atomic write, backup, hash re-check).
 - **What needs a restart:** shell code; a `CORE_API` or `STATE_FORMAT`
   bump; `node_modules` or Node upgrades; the restart-only config keys
-  (`port`, `bind`, `logging.dir`, `reviewsDir`, `reviewsRetentionDays`);
-  MCP tool names, descriptions or schemas. Hooks, the opencode plugin and
+  (`port`, `bind`, `tailnet`, `logging.dir`, `reviewsDir`, `reviewsRetentionDays`);
+  MCP tool names (descriptions and schemas reload, reaching new MCP
+  sessions). A new reviewer provider needs no restart: the shell runs any
+  `reviewer.<name>.binary` the config sets. Hooks, the opencode plugin and
   the scripts need `install.sh`; when a shell change and a hook change go
   together, reinstall and restart back to back.
 - **Hooks and scripts never send the token.** Every non-MCP caller goes

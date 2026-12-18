@@ -9,6 +9,7 @@ import { createHash } from "node:crypto"
 import http from "node:http"
 import {
     existsSync,
+    mkdirSync,
     mkdtempSync,
     readFileSync,
     realpathSync,
@@ -36,6 +37,7 @@ import {
     signedHeaders,
 } from "../../hooks/signed-client.mjs"
 import { rotateToken } from "../../install/rotate-token.mjs"
+import { mergeGeminiSettings } from "../../install/merge-gemini-settings.mjs"
 
 const minimalConfig = (over = {}) => ({
     port: 0,
@@ -188,6 +190,7 @@ const start = async (config, deps = happyDeps, providedStore = null) => {
     }
     return {
         server: r.server,
+        tailnetServer: r.tailnetServer,
         app: r.app,
         store,
         configPath,
@@ -196,6 +199,8 @@ const start = async (config, deps = happyDeps, providedStore = null) => {
         port: r.address.port,
         close: () =>
             new Promise((res) => {
+                r.tailnetServer?.closeAllConnections()
+                r.tailnetServer?.close()
                 r.server.close(() => {
                     cleanup()
                     res()
@@ -205,6 +210,69 @@ const start = async (config, deps = happyDeps, providedStore = null) => {
 }
 
 describe("startServer", () => {
+    test("starts the configured loopback tailnet listener", async () => {
+        const reserve = http.createServer()
+        await new Promise((resolve) => reserve.listen(0, "127.0.0.1", resolve))
+        const port = reserve.address().port
+        await new Promise((resolve) => reserve.close(resolve))
+        const running = await start(
+            minimalConfig({
+                tailnet: {
+                    port,
+                    publicBaseUrl: "https://host.ts.net:8444",
+                    ownerLogin: "owner@example.com",
+                },
+            })
+        )
+        try {
+            expect(running.tailnetServer.address()).toMatchObject({
+                address: "127.0.0.1",
+                port,
+            })
+        } finally {
+            await running.close()
+        }
+    })
+
+    test("closes the local listener if the tailnet port is occupied", async () => {
+        const reserve = http.createServer()
+        await new Promise((resolve) => reserve.listen(0, "127.0.0.1", resolve))
+        const port = reserve.address().port
+        const probe = http.createServer()
+        await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve))
+        const localPort = probe.address().port
+        await new Promise((resolve) => probe.close(resolve))
+        const config = minimalConfig({
+            port: localPort,
+            tailnet: {
+                port,
+                publicBaseUrl: "https://host.ts.net:8444",
+                ownerLogin: "owner@example.com",
+            },
+        })
+        const store = makeStore()
+        const temp = tempConfig(config)
+        try {
+            const result = await startServer({
+                config,
+                store,
+                log: silentLog,
+                configPath: temp.configPath,
+            })
+            expect(result.ok).toBe(false)
+            expect(result.error.code).toBe("EADDRINUSE")
+            const retry = http.createServer()
+            await new Promise((resolve, reject) => {
+                retry.once("error", reject)
+                retry.listen(localPort, "127.0.0.1", resolve)
+            })
+            await new Promise((resolve) => retry.close(resolve))
+        } finally {
+            await new Promise((resolve) => reserve.close(resolve))
+            temp.cleanup()
+            rmSync(store.__dir, { recursive: true, force: true })
+        }
+    })
     test("resolves with ok:true and a real address on success", async () => {
         const { url, port, close } = await start(minimalConfig())
         try {
@@ -299,6 +367,177 @@ describe("startServer without injected capabilities", () => {
 })
 
 describe("createApp wiring", () => {
+    test("tailnet viewers can read but only the owner can mutate", async () => {
+        const config = minimalConfig({
+            tailnet: {
+                port: 7797,
+                publicBaseUrl: "https://review.example.ts.net:8444",
+                ownerLogin: "owner@example.com",
+            },
+        })
+        const core = await loadDefaultCore({ config, packageVersion: VERSION })
+        const store = makeStore()
+        const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() }
+        const app = createApp({ config, store, core, logger: log })
+        const server = app.locals.tailnetApp.listen(0, "127.0.0.1")
+        await new Promise((resolve) => server.once("listening", resolve))
+        const url = `http://127.0.0.1:${server.address().port}`
+        const host = "review.example.ts.net:8444"
+        const request = (path, login, options = {}) =>
+            new Promise((resolve, reject) => {
+                const req = http.request(
+                    url + path,
+                    {
+                        method: options.method || "GET",
+                        headers: {
+                            host,
+                            ...(login ? { "tailscale-user-login": login } : {}),
+                            ...options.headers,
+                        },
+                    },
+                    (res) => {
+                        let body = ""
+                        res.on("data", (chunk) => {
+                            body += chunk
+                        })
+                        res.on("end", () =>
+                            resolve({
+                                status: res.statusCode,
+                                text: async () => body,
+                            })
+                        )
+                    }
+                )
+                req.on("error", reject)
+                req.end(options.body)
+            })
+        try {
+            expect((await request("/", null)).status).toBe(401)
+            expect(
+                (
+                    await request("/", "owner@example.com", {
+                        headers: { host: "evil.test" },
+                    })
+                ).status
+            ).toBe(421)
+            expect(
+                (
+                    await request("/", "owner@example.com", {
+                        headers: { "x-forwarded-host": "evil.test" },
+                    })
+                ).status
+            ).toBe(421)
+            const viewerPage = await (
+                await request("/", "viewer@example.com")
+            ).text()
+            expect(viewerPage).toContain('data-read-only="true"')
+            expect(viewerPage).toContain('data-csrf=""')
+            expect(
+                await (await request("/", "OWNER@example.com")).text()
+            ).toContain('data-read-only="true"')
+            const ownerPage = await (
+                await request("/", "owner@example.com")
+            ).text()
+            const csrf = ownerPage.match(/data-csrf="([^"]+)"/)[1]
+            const action = {
+                method: "POST",
+                headers: {
+                    origin: "https://" + host,
+                    "content-type": "application/json",
+                    "x-dashboard-csrf": csrf,
+                    "x-dashboard-api": String(DASHBOARD_API),
+                },
+                body: "{}",
+            }
+            expect(
+                (
+                    await request("/dashboard/reset", "owner@example.com", {
+                        ...action,
+                        headers: {
+                            ...action.headers,
+                            "x-dashboard-csrf": "wrong",
+                        },
+                    })
+                ).status
+            ).toBe(403)
+            expect(
+                (
+                    await request("/dashboard/reset", "owner@example.com", {
+                        ...action,
+                        headers: {
+                            ...action.headers,
+                            "content-type": "text/plain",
+                        },
+                    })
+                ).status
+            ).toBe(415)
+            expect(
+                (
+                    await request(
+                        "/dashboard/reset",
+                        "viewer@example.com",
+                        action
+                    )
+                ).status
+            ).toBe(403)
+            expect(
+                (
+                    await request("/dashboard/reset", "owner@example.com", {
+                        ...action,
+                        headers: {
+                            ...action.headers,
+                            origin: "https://evil.test",
+                        },
+                    })
+                ).status
+            ).toBe(403)
+            expect(
+                (await request("/dashboard/reset", "owner@example.com", action))
+                    .status
+            ).toBe(400)
+            expect((await request("/status", "owner@example.com")).status).toBe(
+                404
+            )
+            expect(
+                (await request("/mcp", "owner@example.com", { method: "POST" }))
+                    .status
+            ).toBe(404)
+            expect(
+                (await request("/inflight", "viewer@example.com")).status
+            ).toBe(200)
+            const manifest = await request(
+                "/manifest.webmanifest",
+                "viewer@example.com"
+            )
+            expect(JSON.parse(await manifest.text())).toMatchObject({
+                display: "standalone",
+                start_url: "/",
+            })
+            expect(
+                (await request("/icon-192.png", "viewer@example.com")).status
+            ).toBe(200)
+            expect(
+                (await request("/service-worker.js", "viewer@example.com"))
+                    .status
+            ).toBe(200)
+            expect(
+                log.warn.mock.calls.filter(
+                    ([fields, message]) =>
+                        message === "http" && fields.status === 421
+                )
+            ).toHaveLength(2)
+            expect(
+                log.info.mock.calls.filter(
+                    ([fields, message]) =>
+                        message === "http" && fields.url === "/inflight"
+                )
+            ).toHaveLength(1)
+        } finally {
+            server.closeAllConnections()
+            await new Promise((resolve) => server.close(resolve))
+            rmSync(store.__dir, { recursive: true, force: true })
+        }
+    })
     test("/healthz is open and returns ok:true without a token", async () => {
         const { url, close } = await start(minimalConfig(), happyDeps)
         try {
@@ -950,6 +1189,72 @@ describe("checkReviewerEnv", () => {
             { home: "/Users/u", read: fakeRead }
         )
         expect(p).toBeNull()
+    })
+
+    test("an OAuth settings file the installer added aliases to still passes", async () => {
+        // install.sh's alias containers carry a comment: the check reads
+        // JSONC, the way the gemini CLI does.
+        const home = mkdtempSync(path.join(tmpdir(), "preflight-home-"))
+        try {
+            const settings = path.join(home, ".gemini", "settings.json")
+            mkdirSync(path.dirname(settings))
+            writeFileSync(
+                settings,
+                JSON.stringify({
+                    security: { auth: { selectedType: "oauth-personal" } },
+                })
+            )
+            await mergeGeminiSettings({ settingsPath: settings })
+            // Plain JSON still: gemini's launcher reads it with JSON.parse.
+            expect(
+                JSON.parse(readFileSync(settings, "utf8")).security.auth
+                    .selectedType
+            ).toBe("oauth-personal")
+            expect(
+                checkReviewerEnv(
+                    { reviewer: { provider: "gemini" } },
+                    {},
+                    { home }
+                )
+            ).toBeNull()
+            // The same file under GEMINI_CLI_HOME, with an empty HOME.
+            const empty = mkdtempSync(path.join(tmpdir(), "preflight-empty-"))
+            expect(
+                checkReviewerEnv(
+                    { reviewer: { provider: "gemini" } },
+                    { GEMINI_CLI_HOME: home },
+                    { home: empty }
+                )
+            ).toBeNull()
+            expect(
+                checkReviewerEnv(
+                    { reviewer: { provider: "gemini" } },
+                    {},
+                    {
+                        home: empty,
+                    }
+                )
+            ).not.toBeNull()
+            rmSync(empty, { recursive: true, force: true })
+        } finally {
+            rmSync(home, { recursive: true, force: true })
+        }
+    })
+
+    test("reads settings under GEMINI_CLI_HOME when it is set", () => {
+        const reads = []
+        const fakeRead = (p) => {
+            reads.push(p)
+            return '{ // oauth\n "security": { "auth": { "selectedType": "oauth-personal" } } }'
+        }
+        expect(
+            checkReviewerEnv(
+                { reviewer: { provider: "gemini" } },
+                { GEMINI_CLI_HOME: "/g" },
+                { home: "/Users/u", read: fakeRead }
+            )
+        ).toBeNull()
+        expect(reads).toEqual(["/g/.gemini/settings.json"])
     })
 
     test("still blocks when selectedType is 'gemini-api-key' and key is missing", () => {

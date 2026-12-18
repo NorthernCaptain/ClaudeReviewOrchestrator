@@ -70,14 +70,15 @@ describe("redactConfig", () => {
         expect(redactConfig(null)).toBeNull()
     })
 
-    test("surfaces the gemini reviewer block (provider + model + approvalMode + timeout)", () => {
+    test("surfaces the gemini reviewer block (provider + model + effort + approvalMode + timeout)", () => {
         const cfg = {
             ...minimalConfig(),
             reviewer: {
                 provider: "gemini",
                 gemini: {
                     binary: "gemini",
-                    model: "auto",
+                    model: "gemini-4-hydrogen",
+                    effort: "high",
                     approvalMode: "plan",
                     timeoutSeconds: 600,
                     extraArgs: [],
@@ -86,7 +87,8 @@ describe("redactConfig", () => {
         }
         const r = redactConfig(cfg)
         expect(r.reviewer.provider).toBe("gemini")
-        expect(r.reviewer.gemini.model).toBe("auto")
+        expect(r.reviewer.gemini.model).toBe("gemini-4-hydrogen")
+        expect(r.reviewer.gemini.effort).toBe("high")
         expect(r.reviewer.gemini.approvalMode).toBe("plan")
         expect(r.reviewer.gemini.timeoutSeconds).toBe(600)
     })
@@ -109,7 +111,28 @@ describe("redactConfig", () => {
         }
         const r = redactConfig(cfg)
         expect(r.reviewer.gemini).toBeNull()
+        expect(r.reviewer.opencode).toBeNull()
         expect(r.reviewer.claude).not.toBeNull()
+    })
+
+    test("surfaces the opencode reviewer block", () => {
+        const opencode = {
+            binary: "opencode",
+            model: "opencode/gemini-4-neon",
+            effort: null,
+            timeoutSeconds: 600,
+            extraArgs: ["--thinking"],
+        }
+        const r = redactConfig({
+            ...minimalConfig(),
+            reviewer: { provider: "opencode", opencode },
+        })
+        expect(r.reviewer.opencode).toEqual(opencode)
+        const noEffort = redactConfig({
+            ...minimalConfig(),
+            reviewer: { provider: "opencode", opencode: { model: "m/x" } },
+        })
+        expect(noEffort.reviewer.opencode.effort).toBeNull()
     })
 })
 
@@ -310,13 +333,59 @@ describe("summarizeConfig", () => {
         expect(s.reviewerTimeoutSeconds).toBe(600)
     })
 
-    test("summarizeConfig picks gemini sub-config and approvalMode", () => {
+    test("summarizeConfig picks the opencode sub-config", () => {
+        const s = summarizeConfig(
+            {
+                reviewer: {
+                    provider: "opencode",
+                    opencode: {
+                        model: "opencode/gemini-4-neon",
+                        effort: "xhigh",
+                        timeoutSeconds: 900,
+                    },
+                },
+                limits: { codexTimeoutSeconds: 240 },
+            },
+            "0.1.0"
+        )
+        expect(s).toMatchObject({
+            provider: "opencode",
+            model: "opencode/gemini-4-neon",
+            effortOrMode: "xhigh",
+            reviewerTimeoutSeconds: 900,
+        })
+    })
+
+    test("summarizeConfig picks the klaude sub-config", () => {
+        const s = summarizeConfig(
+            {
+                reviewer: {
+                    provider: "klaude",
+                    claude: { model: "claude-opus-5", timeoutSeconds: 300 },
+                    klaude: {
+                        model: "claude-sonnet-5-5",
+                        effort: "xhigh",
+                        timeoutSeconds: 900,
+                    },
+                },
+                limits: { codexTimeoutSeconds: 240 },
+            },
+            "0.1.0"
+        )
+        expect(s.provider).toBe("klaude")
+        expect(s.model).toBe("claude-sonnet-5-5")
+        expect(s.effortOrMode).toBe("xhigh")
+        expect(s.reviewerTimeoutSeconds).toBe(900)
+    })
+
+    test("summarizeConfig picks gemini sub-config and its effort", () => {
         const cfg = {
             port: 7777,
             reviewer: {
                 provider: "gemini",
                 gemini: {
-                    model: "auto",
+                    model: "gemini-4-carbon",
+                    effort: "medium",
                     approvalMode: "plan",
                     timeoutSeconds: 600,
                 },
@@ -325,8 +394,8 @@ describe("summarizeConfig", () => {
         }
         const s = summarizeConfig(cfg, "0.1.0")
         expect(s.provider).toBe("gemini")
-        expect(s.model).toBe("auto")
-        expect(s.effortOrMode).toBe("plan")
+        expect(s.model).toBe("gemini-4-carbon")
+        expect(s.effortOrMode).toBe("medium")
         expect(s.reviewerTimeoutSeconds).toBe(600)
     })
 

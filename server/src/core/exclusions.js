@@ -18,6 +18,12 @@
 // Adding an exclusion ALSO trims the matching entries out of the
 // context's persisted priorFindings, so the NO_PROGRESS short-circuit
 // stops surfacing items the user has chosen to ignore.
+//
+// Exclusions are temporary: each lasts EXCLUSION_TTL_MS from when it was
+// added. Expired entries are dropped on the next mutation or review and
+// hidden from the dashboard before then.
+
+import { EXCLUSION_TTL_MS, activeExclusions } from "./review/review.js"
 
 const isValidStr = (s) => typeof s === "string" && s.length > 0
 
@@ -59,7 +65,9 @@ export const handleExclusionMutation = ({ body, store, now = Date.now }) => {
         }
     }
 
-    const exclusions = Array.isArray(known.exclusions) ? known.exclusions : []
+    const t = now()
+    const stored = Array.isArray(known.exclusions) ? known.exclusions : []
+    const exclusions = activeExclusions(stored, t)
     const target = { file, message }
     const existingIdx = exclusions.findIndex((e) => sameEntry(e, target))
 
@@ -72,7 +80,12 @@ export const handleExclusionMutation = ({ body, store, now = Date.now }) => {
         if (existingIdx === -1) {
             nextExclusions = [
                 ...exclusions,
-                { file, message, excludedAt: now() },
+                {
+                    file,
+                    message,
+                    excludedAt: t,
+                    expiresAt: t + EXCLUSION_TTL_MS,
+                },
             ]
         }
         // Strip matching findings from priorFindings so NO_PROGRESS
@@ -105,7 +118,8 @@ export const handleExclusionMutation = ({ body, store, now = Date.now }) => {
     // the reviewer never re-runs with the new exclusion list. Flip
     // the dirty flag and drop lastBaseline so the next review
     // actually spawns.
-    const exclusionsChanged = nextExclusions !== exclusions
+    const exclusionsChanged =
+        nextExclusions !== exclusions || exclusions.length !== stored.length
     if (exclusionsChanged) {
         writes.dirtySinceLastReview = true
         writes.lastBaseline = null

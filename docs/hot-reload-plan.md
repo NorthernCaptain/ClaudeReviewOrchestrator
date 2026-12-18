@@ -281,8 +281,11 @@ from different edits under the earlier hash.
    (buffered, for `git`). Both are **asynchronous**, part of the live
    capabilities (§5.2), and never available in staging. There's no
    synchronous variant (see "No blocking subprocesses" below):
-   - `name` is a **tool name**, not a path: `git`, `codex`, `claude` or
-     `gemini`. Nothing else can be run;
+   - `name` is a **tool name**, not a path: `git`, a built-in reviewer
+     (`codex`, `claude`, `klaude`, `gemini`, `opencode`), or a reviewer
+     the caller's pinned config gives a binary as `reviewer.<name>.binary`
+     (a lowercase name), so a provider added by a core reload runs without
+     a shell change. Nothing else can be run;
    - **`git`** isn't configurable: it's resolved from `PATH`, and any
      request that has pinned a core may run it. That includes non-review
      entry points like `/reset`, `/notify-change` and MCP
@@ -1494,7 +1497,7 @@ for the settings they use to *reach* it:
 | `reviewer.*`, `codex.*`, `limits.*`, `blockingSeverities`, `ignorePaths`, `extraReviewerInstructions`, `payload.*`, `allowedRoots`, `reload.*` (new: `maxWaitMinutes` 5, `maxHoldSeconds` 45 clamped as in §5.5), `auth.previousTokenGraceHours` (new, 24) | Applied live at swap |
 | `authToken` | Not a reload setting: read from the file on every request by both server and hooks. Changed via `rotate-token.sh`, with the previous token accepted for `auth.previousTokenGraceHours` (above). |
 | `logging.level` | Applied live at swap (`logger.level`) |
-| `port`, `bind` | Restart-only: the reload (or the pending swap) is rejected and names the key. Hooks keep using the running server's address from `server.json`. |
+| `port`, `bind`, `tailnet` | Restart-only: the reload (or the pending swap) is rejected and names the key. Hooks keep using the running server's address from `server.json`. |
 | `logging.dir`, `reviewsDir`, `reviewsRetentionDays` | Restart-only: the reload (or the pending swap) is rejected and names the key |
 
 ### 5.8 Dashboard (web page)
@@ -1953,7 +1956,8 @@ their own. Phase 3 is the first one you'd notice.
   context chain doesn't change the binary that review runs. The next
   admitted review uses the new one. A config object the shell didn't
   issue is rejected.
-- `spawnTool` runs only the allowlisted tool names. It refuses `node`,
+- `spawnTool` runs only the allowlisted tool names and reviewers whose
+  binary the pinned config sets. It refuses `node`,
   `nodejs` and `process.execPath`, also when a reviewer binary in config
   points at one, and refuses unknown names.
 - Importing a fresh core snapshot creates no timers, listeners or handles,

@@ -143,11 +143,17 @@ describe("createTools — resolveBinary", () => {
             codex: { binary: "/opt/codex" },
             reviewer: {
                 claude: { binary: "/opt/claude" },
+                klaude: { binary: "/opt/klaude" },
                 gemini: { binary: "/opt/gemini" },
+                opencode: { binary: "/opt/opencode" },
             },
         }
+        expect(tools.resolveBinary("opencode", config)).toBe("/opt/opencode")
+        expect(tools.resolveBinary("opencode", {})).toBe("opencode")
         expect(tools.resolveBinary("codex", config)).toBe("/opt/codex")
         expect(tools.resolveBinary("claude", config)).toBe("/opt/claude")
+        expect(tools.resolveBinary("klaude", config)).toBe("/opt/klaude")
+        expect(tools.resolveBinary("klaude", {})).toBe("klaude")
         expect(tools.resolveBinary("gemini", config)).toBe("/opt/gemini")
         expect(tools.resolveBinary("codex", {})).toBe("codex")
     })
@@ -175,6 +181,56 @@ describe("createTools — resolveBinary", () => {
         expect(() => tools.resolveBinary("constructor")).toThrow(
             expect.objectContaining({ code: "TOOL_NOT_ALLOWED" })
         )
+    })
+
+    test("a reviewer the config gives a binary runs without a shell change", () => {
+        const config = { reviewer: { newrev: { binary: "/opt/newrev" } } }
+        expect(tools.resolveBinary("newrev", config)).toBe("/opt/newrev")
+    })
+
+    test("a name the config doesn't give a reviewer binary is refused", () => {
+        for (const config of [
+            {},
+            { reviewer: null },
+            { reviewer: "x" },
+            { reviewer: { provider: "newrev" } },
+            { reviewer: { newrev: {} } },
+            { reviewer: { newrev: { binary: "" } } },
+            { reviewer: { newrev: { binary: 7 } } },
+            { reviewer: Object.create({ newrev: { binary: "/x" } }) },
+        ]) {
+            expect(() => tools.resolveBinary("newrev", config)).toThrow(
+                expect.objectContaining({ code: "TOOL_NOT_ALLOWED" })
+            )
+        }
+        // Only reviewer-shaped names qualify, even with a binary set.
+        for (const name of ["Bad", "a/b", "-x", "x".repeat(33)]) {
+            const config = { reviewer: { [name]: { binary: "/opt/x" } } }
+            expect(() => tools.resolveBinary(name, config)).toThrow(
+                expect.objectContaining({ code: "TOOL_NOT_ALLOWED" })
+            )
+        }
+    })
+
+    test("a config-declared reviewer still needs a shell-issued config", () => {
+        const t = createTools({
+            nodeCheck: () => false,
+            locate: (b) => b,
+            isIssuedConfig: () => false,
+        })
+        expect(() =>
+            t.resolveBinary("newrev", {
+                reviewer: { newrev: { binary: "/opt/newrev" } },
+            })
+        ).toThrow(expect.objectContaining({ code: "TOOL_CONFIG_NOT_ISSUED" }))
+    })
+
+    test("a config-declared reviewer that is node is refused", () => {
+        expect(() =>
+            createTools().resolveBinary("newrev", {
+                reviewer: { newrev: { binary: process.execPath } },
+            })
+        ).toThrow(expect.objectContaining({ code: "TOOL_IS_NODE" }))
     })
 
     test("with an issued-config check, only configs the shell pinned run a reviewer", () => {

@@ -14,12 +14,125 @@
 // would rewrite paths and drop what the operator hand-authored.
 
 import { commitConfigChange, configChangeBody } from "./config.js"
+import { GEMINI_EFFORTS } from "./review/gemini.js"
+import { OPENCODE_EFFORTS } from "./review/opencode.js"
 
-export const VALID_PROVIDERS = ["codex", "claude", "gemini"]
+export const VALID_PROVIDERS = [
+    "codex",
+    "claude",
+    "klaude",
+    "gemini",
+    "opencode",
+]
+
+// One preset per model and effort, in the table's order.
+const effortPresets = (table) =>
+    Object.entries(table).flatMap(([model, efforts]) =>
+        efforts.map((effort) => ({
+            id: `${model}:${effort}`,
+            model,
+            effortOrMode: effort,
+        }))
+    )
+
+// Claude CLI models and efforts, shared by claude and klaude.
+const CLAUDE_PRESETS = [
+    {
+        id: "claude-opus-5-5:xhigh",
+        model: "claude-opus-5-5",
+        effortOrMode: "xhigh",
+    },
+    {
+        id: "claude-opus-5-5:high",
+        model: "claude-opus-5-5",
+        effortOrMode: "high",
+    },
+    {
+        id: "claude-opus-5-5:medium",
+        model: "claude-opus-5-5",
+        effortOrMode: "medium",
+    },
+    {
+        id: "claude-fable-5-1:xhigh",
+        model: "claude-fable-5-1",
+        effortOrMode: "xhigh",
+    },
+    {
+        id: "claude-fable-5-1:high",
+        model: "claude-fable-5-1",
+        effortOrMode: "high",
+    },
+    {
+        id: "claude-fable-5-1:medium",
+        model: "claude-fable-5-1",
+        effortOrMode: "medium",
+    },
+    {
+        id: "claude-sonnet-5-5:xhigh",
+        model: "claude-sonnet-5-5",
+        effortOrMode: "xhigh",
+    },
+    {
+        id: "claude-sonnet-5-5:high",
+        model: "claude-sonnet-5-5",
+        effortOrMode: "high",
+    },
+    {
+        id: "claude-sonnet-5-5:medium",
+        model: "claude-sonnet-5-5",
+        effortOrMode: "medium",
+    },
+    {
+        id: "claude-opus-5:xhigh",
+        model: "claude-opus-5",
+        effortOrMode: "xhigh",
+    },
+    {
+        id: "claude-opus-5:high",
+        model: "claude-opus-5",
+        effortOrMode: "high",
+    },
+    {
+        id: "claude-opus-5:medium",
+        model: "claude-opus-5",
+        effortOrMode: "medium",
+    },
+    {
+        id: "claude-fable-5:xhigh",
+        model: "claude-fable-5",
+        effortOrMode: "xhigh",
+    },
+    {
+        id: "claude-fable-5:high",
+        model: "claude-fable-5",
+        effortOrMode: "high",
+    },
+    {
+        id: "claude-fable-5:medium",
+        model: "claude-fable-5",
+        effortOrMode: "medium",
+    },
+    {
+        id: "claude-sonnet-5:xhigh",
+        model: "claude-sonnet-5",
+        effortOrMode: "xhigh",
+    },
+    {
+        id: "claude-sonnet-5:high",
+        model: "claude-sonnet-5",
+        effortOrMode: "high",
+    },
+    {
+        id: "claude-sonnet-5:medium",
+        model: "claude-sonnet-5",
+        effortOrMode: "medium",
+    },
+]
 
 // Curated, CLI-compatible reviewer choices for the dashboard, newest
-// generation first. Gemini's explicit names are the current coding-capable
-// choices, plus its router.
+// generation first. Gemini's come from GEMINI_EFFORTS, the models and
+// thinking levels install.sh writes aliases for; opencode's from
+// OPENCODE_EFFORTS.
 export const REVIEWER_PRESETS = {
     codex: [
         {
@@ -35,6 +148,21 @@ export const REVIEWER_PRESETS = {
         {
             id: "gpt-6.1-sol:medium",
             model: "gpt-6.1-sol",
+            effortOrMode: "medium",
+        },
+        {
+            id: "gpt-6.1-terra:xhigh",
+            model: "gpt-6.1-terra",
+            effortOrMode: "xhigh",
+        },
+        {
+            id: "gpt-6.1-terra:high",
+            model: "gpt-6.1-terra",
+            effortOrMode: "high",
+        },
+        {
+            id: "gpt-6.1-terra:medium",
+            model: "gpt-6.1-terra",
             effortOrMode: "medium",
         },
         {
@@ -68,111 +196,11 @@ export const REVIEWER_PRESETS = {
             effortOrMode: "medium",
         },
     ],
-    claude: [
-        {
-            id: "claude-opus-5-5:xhigh",
-            model: "claude-opus-5-5",
-            effortOrMode: "xhigh",
-        },
-        {
-            id: "claude-opus-5-5:high",
-            model: "claude-opus-5-5",
-            effortOrMode: "high",
-        },
-        {
-            id: "claude-opus-5-5:medium",
-            model: "claude-opus-5-5",
-            effortOrMode: "medium",
-        },
-        {
-            id: "claude-fable-5-1:xhigh",
-            model: "claude-fable-5-1",
-            effortOrMode: "xhigh",
-        },
-        {
-            id: "claude-fable-5-1:high",
-            model: "claude-fable-5-1",
-            effortOrMode: "high",
-        },
-        {
-            id: "claude-fable-5-1:medium",
-            model: "claude-fable-5-1",
-            effortOrMode: "medium",
-        },
-        {
-            id: "claude-sonnet-5-5:xhigh",
-            model: "claude-sonnet-5-5",
-            effortOrMode: "xhigh",
-        },
-        {
-            id: "claude-sonnet-5-5:high",
-            model: "claude-sonnet-5-5",
-            effortOrMode: "high",
-        },
-        {
-            id: "claude-sonnet-5-5:medium",
-            model: "claude-sonnet-5-5",
-            effortOrMode: "medium",
-        },
-        {
-            id: "claude-opus-5:xhigh",
-            model: "claude-opus-5",
-            effortOrMode: "xhigh",
-        },
-        {
-            id: "claude-opus-5:high",
-            model: "claude-opus-5",
-            effortOrMode: "high",
-        },
-        {
-            id: "claude-opus-5:medium",
-            model: "claude-opus-5",
-            effortOrMode: "medium",
-        },
-        {
-            id: "claude-fable-5:xhigh",
-            model: "claude-fable-5",
-            effortOrMode: "xhigh",
-        },
-        {
-            id: "claude-fable-5:high",
-            model: "claude-fable-5",
-            effortOrMode: "high",
-        },
-        {
-            id: "claude-fable-5:medium",
-            model: "claude-fable-5",
-            effortOrMode: "medium",
-        },
-        {
-            id: "claude-sonnet-5:xhigh",
-            model: "claude-sonnet-5",
-            effortOrMode: "xhigh",
-        },
-        {
-            id: "claude-sonnet-5:high",
-            model: "claude-sonnet-5",
-            effortOrMode: "high",
-        },
-        {
-            id: "claude-sonnet-5:medium",
-            model: "claude-sonnet-5",
-            effortOrMode: "medium",
-        },
-    ],
-    gemini: [
-        { id: "auto:plan", model: "auto", effortOrMode: "plan" },
-        {
-            id: "gemini-3.5-flash:plan",
-            model: "gemini-3.5-flash",
-            effortOrMode: "plan",
-        },
-        {
-            id: "gemini-3.1-pro-preview:plan",
-            model: "gemini-3.1-pro-preview",
-            effortOrMode: "plan",
-        },
-    ],
+    claude: CLAUDE_PRESETS,
+    // The second Claude account runs the same models.
+    klaude: CLAUDE_PRESETS,
+    gemini: effortPresets(GEMINI_EFFORTS),
+    opencode: effortPresets(OPENCODE_EFFORTS),
 }
 
 export const handleSetReviewerPreset = async ({
@@ -199,14 +227,7 @@ export const handleSetReviewerPreset = async ({
               ]
             : [
                   [["reviewer", provider, "model"], preset.model],
-                  [
-                      [
-                          "reviewer",
-                          provider,
-                          provider === "claude" ? "effort" : "approvalMode",
-                      ],
-                      preset.effortOrMode,
-                  ],
+                  [["reviewer", provider, "effort"], preset.effortOrMode],
               ]
     const result = await commitConfigChange({
         configTransaction,

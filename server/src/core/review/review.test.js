@@ -16,10 +16,14 @@ import {
     defaultInflight,
     reviewSessionFolders,
     snapshotInFlight,
+    EXCLUSION_TTL_MS,
+    activeExclusions,
+    exclusionExpiresAt,
 } from "./review.js"
 import { recordLink } from "./linked.js"
 import { ContextError } from "./context.js"
 import { createOutputSchema } from "./schema.js"
+import { createReviewRules, RulesError } from "./rules.js"
 import { createStateStore } from "../../state.js"
 
 const minimalConfig = () => ({
@@ -4542,7 +4546,14 @@ describe("handleReview — exclusions wiring (v1.1)", () => {
         store.save("/repo|main", {
             repoRoot: "/repo",
             branch: "main",
-            exclusions: [{ file: "a.js", message: "noise", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a.js",
+                    message: "noise",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         let received = null
         const runAndParse = jest.fn(async ({ prompt }) => {
@@ -4581,11 +4592,65 @@ describe("handleReview — exclusions wiring (v1.1)", () => {
         expect(received).toContain('"message": "noise"')
     })
 
+    test("expired exclusions are removed at review start and the cache is invalidated", async () => {
+        store.save("/repo|main", {
+            repoRoot: "/repo",
+            branch: "main",
+            exclusions: [
+                { file: "old.js", message: "expired", excludedAt: 1 },
+                {
+                    file: "a.js",
+                    message: "noise",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
+        })
+        const saveSpy = jest.spyOn(store, "save")
+        let received = null
+        const runAndParse = jest.fn(async ({ prompt }) => {
+            received = prompt
+            return {
+                status: "GOOD_TO_GO",
+                findings: [],
+                raw: {
+                    exitCode: 0,
+                    durationMs: 1,
+                    rawStdout: "{}",
+                    rawStderr: "",
+                },
+            }
+        })
+        await handleReview({
+            body: { cwd: "/repo", trigger: "stop_hook" },
+            config: minimalConfig(),
+            store,
+            deps: makeDeps({ buildPayload: () => makePayload(), runAndParse }),
+        })
+        expect(saveSpy.mock.calls[0][1]).toEqual({
+            exclusions: [expect.objectContaining({ file: "a.js" })],
+            dirtySinceLastReview: true,
+            lastBaseline: null,
+        })
+        expect(received).toContain('"message": "noise"')
+        expect(received).not.toContain("expired")
+        expect(store.peek("/repo|main").exclusions.map((e) => e.file)).toEqual([
+            "a.js",
+        ])
+    })
+
     test("ISSUES result drops excluded findings from saved priorFindings", async () => {
         store.save("/repo|main", {
             repoRoot: "/repo",
             branch: "main",
-            exclusions: [{ file: "a.js", message: "noise", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a.js",
+                    message: "noise",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         await handleReview({
             body: { cwd: "/repo", trigger: "stop_hook" },
@@ -4655,7 +4720,14 @@ describe("handleReview — excluded findings dropped from RESPONSE too (v1.1.1)"
         store.save("/repo|main", {
             repoRoot: "/repo",
             branch: "main",
-            exclusions: [{ file: "a.js", message: "noise", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a.js",
+                    message: "noise",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         const r = await handleReview({
             body: { cwd: "/repo", trigger: "stop_hook" },
@@ -4704,7 +4776,14 @@ describe("handleReview — excluded findings dropped from RESPONSE too (v1.1.1)"
         store.save("/repo|main", {
             repoRoot: "/repo",
             branch: "main",
-            exclusions: [{ file: "a.js", message: "noise", excludedAt: 1 }],
+            exclusions: [
+                {
+                    file: "a.js",
+                    message: "noise",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
+            ],
         })
         const r = await handleReview({
             body: { cwd: "/repo", trigger: "stop_hook" },
@@ -4783,7 +4862,12 @@ describe("handleReview — concurrent exclusion mutation isn't clobbered (v1.1.2
                     branch: "main",
                 }),
                 exclusions: [
-                    { file: "z.js", message: "added mid-run", excludedAt: 42 },
+                    {
+                        file: "z.js",
+                        message: "added mid-run",
+                        excludedAt: 42,
+                        expiresAt: Number.MAX_SAFE_INTEGER,
+                    },
                 ],
             })
             return {
@@ -4822,7 +4906,12 @@ describe("handleReview — concurrent exclusion mutation isn't clobbered (v1.1.2
         })
         // The mid-run add survived the final save.
         expect(after.exclusions).toEqual([
-            { file: "z.js", message: "added mid-run", excludedAt: 42 },
+            {
+                file: "z.js",
+                message: "added mid-run",
+                excludedAt: 42,
+                expiresAt: Number.MAX_SAFE_INTEGER,
+            },
         ])
     })
 
@@ -4833,7 +4922,12 @@ describe("handleReview — concurrent exclusion mutation isn't clobbered (v1.1.2
             repoRoot: "/repo",
             branch: "main",
             exclusions: [
-                { file: "old.js", message: "obsolete", excludedAt: 1 },
+                {
+                    file: "old.js",
+                    message: "obsolete",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
             ],
         })
         const runAndParse = async () => {
@@ -4897,7 +4991,14 @@ describe("handleReview — concurrent exclusion mutation isn't clobbered (v1.1.2
                     repoRoot: "/repo",
                     branch: "main",
                 }),
-                exclusions: [{ file: "a.js", message: "noise", excludedAt: 7 }],
+                exclusions: [
+                    {
+                        file: "a.js",
+                        message: "noise",
+                        excludedAt: 7,
+                        expiresAt: Number.MAX_SAFE_INTEGER,
+                    },
+                ],
             })
             // Reviewer returns both the excluded one and a real one.
             return {
@@ -4952,7 +5053,12 @@ describe("handleReview — concurrent exclusion mutation isn't clobbered (v1.1.2
         // The newly-added exclusion survived AND priorFindings was
         // re-filtered against it — only the real finding remains.
         expect(after.exclusions).toEqual([
-            { file: "a.js", message: "noise", excludedAt: 7 },
+            {
+                file: "a.js",
+                message: "noise",
+                excludedAt: 7,
+                expiresAt: Number.MAX_SAFE_INTEGER,
+            },
         ])
         expect(after.priorFindings).toHaveLength(1)
         expect(after.priorFindings[0].file).toBe("b.js")
@@ -4981,7 +5087,12 @@ describe("handleReview — mid-run exclusion drift invalidates cache (v1.1.6)", 
                     branch: "main",
                 }),
                 exclusions: [
-                    { file: "z.js", message: "added mid-run", excludedAt: 42 },
+                    {
+                        file: "z.js",
+                        message: "added mid-run",
+                        excludedAt: 42,
+                        expiresAt: Number.MAX_SAFE_INTEGER,
+                    },
                 ],
             })
             return {
@@ -5027,7 +5138,12 @@ describe("handleReview — mid-run exclusion drift invalidates cache (v1.1.6)", 
             repoRoot: "/repo",
             branch: "main",
             exclusions: [
-                { file: "old.js", message: "obsolete", excludedAt: 1 },
+                {
+                    file: "old.js",
+                    message: "obsolete",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
             ],
         })
         const runAndParse = async () => {
@@ -5151,6 +5267,7 @@ describe("handleReview — response uses LIVE exclusions, not stale snapshot (v1
                         file: "a.js",
                         message: "mid-run noise",
                         excludedAt: 42,
+                        expiresAt: Number.MAX_SAFE_INTEGER,
                     },
                 ],
             })
@@ -5205,7 +5322,12 @@ describe("handleReview — response uses LIVE exclusions, not stale snapshot (v1
             repoRoot: "/repo",
             branch: "main",
             exclusions: [
-                { file: "a.js", message: "was-excluded", excludedAt: 1 },
+                {
+                    file: "a.js",
+                    message: "was-excluded",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
             ],
         })
         const runAndParse = async () => {
@@ -5282,7 +5404,12 @@ describe("handleReview — remove-mid-run preserves priorFindings cache (v1.1.4)
             branch: "main",
             // SNAPSHOT-time: the exclusion exists.
             exclusions: [
-                { file: "a.js", message: "was-excluded", excludedAt: 1 },
+                {
+                    file: "a.js",
+                    message: "was-excluded",
+                    excludedAt: 1,
+                    expiresAt: Number.MAX_SAFE_INTEGER,
+                },
             ],
         })
         const runAndParse = async () => {
@@ -6053,6 +6180,89 @@ describe("handleReview — review key and caller extras (hot-reload plan §5.5)"
         await run(spy, { body: { provider: "claude" } })
         await run(spy, { body: { provider: "codex" } })
         expect(spy).toHaveBeenCalledTimes(3)
+    })
+
+    describe("review rules", () => {
+        const fileConfig = () => {
+            const cfg = minimalConfig()
+            cfg.reviewer = { provider: "codex", rulesFile: "/r/rules.md" }
+            return cfg
+        }
+
+        test("the prompt carries the resolved rules before the diff", async () => {
+            const spy = jest.fn(pass)
+            const rules = createReviewRules(Buffer.from("# Bundled rules"))
+            await run(spy, { rules })
+            const { prompt } = spy.mock.calls[0][0]
+            expect(prompt).toContain("<<<REVIEW_RULES>>>")
+            expect(prompt).toContain("# Bundled rules")
+            expect(prompt.indexOf("# Bundled rules")).toBeLessThan(
+                prompt.indexOf("\n<<<REVIEW_INPUT>>>\n")
+            )
+        })
+
+        test("without rules the prompt has no rules block", async () => {
+            const spy = jest.fn(pass)
+            await run(spy)
+            expect(spy.mock.calls[0][0].prompt).not.toContain(
+                "<<<END_REVIEW_RULES>>>"
+            )
+        })
+
+        test("an edited rulesFile reviews the unchanged tree again", async () => {
+            let text = "# v1"
+            const rules = createReviewRules(Buffer.from("b"), {
+                readFile: () => Buffer.from(text),
+            })
+            const spy = jest.fn(pass)
+            const config = fileConfig()
+            await run(spy, { rules, config })
+            expect((await run(spy, { rules, config })).body.status).toBe(
+                "NO_CHANGES"
+            )
+            text = "# v2"
+            expect((await run(spy, { rules, config })).body.status).toBe(
+                "GOOD_TO_GO"
+            )
+            expect(spy).toHaveBeenCalledTimes(2)
+            expect(spy.mock.calls[1][0].prompt).toContain("# v2")
+        })
+
+        test("an unreadable rulesFile escalates without running the reviewer", async () => {
+            const rules = createReviewRules(Buffer.from("b"), {
+                readFile: () => {
+                    throw new RulesError("can't open review rules /r/rules.md")
+                },
+            })
+            const spy = jest.fn(pass)
+            const r = await run(spy, { rules, config: fileConfig() })
+            expect(r.httpStatus).toBe(500)
+            expect(r.body.status).toBe("ESCALATE")
+            expect(r.body.code).toBe("REVIEW_RULES_UNREADABLE")
+            expect(r.body.reason).toContain("/r/rules.md")
+            expect(spy).not.toHaveBeenCalled()
+        })
+
+        test("a non-RulesError keeps a generic code", async () => {
+            const rules = {
+                resolve: () => {
+                    throw new Error("boom")
+                },
+            }
+            const r = await run(jest.fn(pass), { rules })
+            expect(r.body.code).toBe("REVIEW_RULES_UNREADABLE")
+            expect(r.body.reason).toBe("boom")
+        })
+
+        test("computeReviewKey covers the rules hash", () => {
+            const base = { config: minimalConfig(), provider: "codex" }
+            expect(computeReviewKey({ ...base, rulesHash: "a" })).not.toBe(
+                computeReviewKey({ ...base, rulesHash: "b" })
+            )
+            expect(computeReviewKey({ ...base, rulesHash: null })).toBe(
+                computeReviewKey(base)
+            )
+        })
     })
 
     test("a baseline from before the review key never matches", async () => {
@@ -6863,5 +7073,36 @@ describe("Stop hooks review the session's folder and its linked folders", () => 
             }
         )
         expect(agent.body.folders).toBeUndefined()
+    })
+})
+
+describe("exclusion expiry helpers", () => {
+    const DAY = 24 * 60 * 60 * 1000
+
+    test("the TTL is three days", () => {
+        expect(EXCLUSION_TTL_MS).toBe(3 * DAY)
+    })
+
+    test("exclusionExpiresAt prefers expiresAt, then excludedAt + TTL, else 0", () => {
+        expect(exclusionExpiresAt({ expiresAt: 5, excludedAt: 1 })).toBe(5)
+        expect(exclusionExpiresAt({ excludedAt: 10 })).toBe(10 + 3 * DAY)
+        expect(exclusionExpiresAt({ file: "a", message: "m" })).toBe(0)
+        expect(exclusionExpiresAt(null)).toBe(0)
+    })
+
+    test("activeExclusions keeps entries until their expiry instant", () => {
+        const list = [
+            { file: "a", message: "m", excludedAt: 0 },
+            { file: "b", message: "n", excludedAt: 0, expiresAt: 10 * DAY },
+            { file: "c", message: "o" },
+        ]
+        expect(activeExclusions(list, 3 * DAY - 1).map((e) => e.file)).toEqual([
+            "a",
+            "b",
+        ])
+        expect(activeExclusions(list, 3 * DAY).map((e) => e.file)).toEqual([
+            "b",
+        ])
+        expect(activeExclusions(undefined, 0)).toEqual([])
     })
 })

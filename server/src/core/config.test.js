@@ -92,6 +92,54 @@ describe("ConfigSchema", () => {
         })
         expect(r.reviewer.provider).toBe("claude")
     })
+    test("reviewer.opencode defaults to Zen gemini-4-neon at high", () => {
+        const r = ConfigSchema.parse({
+            authToken: "x",
+            reviewer: { provider: "opencode" },
+        })
+        expect(r.reviewer.provider).toBe("opencode")
+        expect(r.reviewer.opencode).toEqual({
+            binary: "opencode",
+            model: "opencode/gemini-4-neon",
+            effort: "high",
+            timeoutSeconds: 600,
+            extraArgs: [],
+        })
+    })
+
+    test("reviewer.opencode checks efforts only for the models it lists", () => {
+        const parse = (opencode) =>
+            ConfigSchema.safeParse({ authToken: "x", reviewer: { opencode } })
+        expect(
+            parse({ model: "opencode/muse-ember-1.0", effort: "xhigh" }).error
+                .issues[0].message
+        ).toBe("opencode/muse-ember-1.0 takes effort high or null")
+        expect(
+            parse({ model: "opencode/muse-ember-1.0", effort: null }).success
+        ).toBe(true)
+        expect(
+            parse({ model: "google/gemini-4-neon", effort: "low" }).success
+        ).toBe(true)
+        expect(parse({ model: "gemini-4-neon" }).success).toBe(false)
+        expect(parse({ model: "opencode/x#high" }).success).toBe(false)
+        expect(parse({ effort: "High!" }).success).toBe(false)
+        expect(parse({ timeoutSeconds: 99999 }).success).toBe(false)
+    })
+
+    test("accepts reviewer.provider=klaude with the claude knobs and its own binary", () => {
+        const r = ConfigSchema.parse({
+            authToken: "x",
+            reviewer: { provider: "klaude", klaude: { effort: "max" } },
+        })
+        expect(r.reviewer.provider).toBe("klaude")
+        expect(r.reviewer.klaude.binary).toBe("klaude")
+        expect(r.reviewer.klaude.effort).toBe("max")
+        expect(r.reviewer.klaude.disallowedTools).toEqual(
+            r.reviewer.claude.disallowedTools
+        )
+        expect(r.reviewer.claude.binary).toBe("claude")
+    })
+
     test("accepts reviewer.provider=gemini with defaults", () => {
         const r = ConfigSchema.parse({
             authToken: "x",
@@ -99,7 +147,47 @@ describe("ConfigSchema", () => {
         })
         expect(r.reviewer.provider).toBe("gemini")
         expect(r.reviewer.gemini.model).toBe("auto")
+        expect(r.reviewer.gemini.effort).toBeNull()
         expect(r.reviewer.gemini.approvalMode).toBe("plan")
+    })
+    test("accepts a gemini effort the model offers", () => {
+        const r = ConfigSchema.parse({
+            authToken: "x",
+            reviewer: {
+                gemini: { model: "gemini-4-hydrogen", effort: "xhigh" },
+            },
+        })
+        expect(r.reviewer.gemini.effort).toBe("xhigh")
+    })
+    test("rejects a gemini effort the model doesn't offer", () => {
+        expect(() =>
+            ConfigSchema.parse({
+                authToken: "x",
+                reviewer: {
+                    gemini: { model: "gemini-4-carbon", effort: "xhigh" },
+                },
+            })
+        ).toThrow("gemini-4-carbon takes effort high, medium, low or null")
+    })
+    test("an inherited property name is not a model with efforts", () => {
+        for (const model of ["constructor", "toString", "__proto__"]) {
+            expect(() =>
+                ConfigSchema.parse({
+                    authToken: "x",
+                    reviewer: { gemini: { model, effort: "high" } },
+                })
+            ).toThrow(`${model} has no review efforts`)
+        }
+    })
+    test("rejects a gemini effort for a model without efforts", () => {
+        expect(() =>
+            ConfigSchema.parse({
+                authToken: "x",
+                reviewer: { gemini: { model: "auto", effort: "high" } },
+            })
+        ).toThrow(
+            "auto has no review efforts; use null or one of: gemini-4-hydrogen, gemini-4-carbon"
+        )
     })
     test("rejects an unknown reviewer.provider", () => {
         expect(() =>
@@ -259,12 +347,61 @@ describe("validateConfig", () => {
     })
 })
 
+describe("reviewer.rulesFile", () => {
+    test("defaults to null: the bundled rules", () => {
+        expect(validateConfig({ authToken: "t" }).reviewer.rulesFile).toBe(null)
+    })
+
+    test("expands ~/ and keeps absolute paths", () => {
+        const home = "/home/u"
+        const at = (rulesFile) =>
+            validateConfig(
+                { authToken: "t", reviewer: { rulesFile } },
+                { home }
+            ).reviewer
+        expect(at("~/rules/review.md").rulesFile).toBe(
+            path.join(home, "rules/review.md")
+        )
+        expect(at("/etc/review.md").rulesFile).toBe("/etc/review.md")
+        // The rest of the reviewer block keeps its defaults.
+        expect(at("/etc/review.md").provider).toBe("codex")
+    })
+
+    test("rejects a relative path", () => {
+        expect(() =>
+            validateConfig({
+                authToken: "t",
+                reviewer: { rulesFile: "rules.md" },
+            })
+        ).toThrow(/reviewer\.rulesFile: must be an absolute path/)
+    })
+})
+
 describe("port", () => {
     test("accepts 0 (an OS-assigned port) and rejects out-of-range values", () => {
         expect(validateConfig({ authToken: "t", port: 0 }).port).toBe(0)
         expect(() => validateConfig({ authToken: "t", port: -1 })).toThrow()
         expect(() => validateConfig({ authToken: "t", port: 65536 })).toThrow()
     })
+})
+
+test("tailnet configuration requires an HTTPS origin, owner and valid port", () => {
+    const tailnet = {
+        port: 7778,
+        publicBaseUrl: "https://host.ts.net:8444",
+        ownerLogin: "owner@example.com",
+    }
+    expect(validateConfig({ authToken: "t", tailnet }).tailnet).toEqual(tailnet)
+    for (const invalid of [
+        { ...tailnet, publicBaseUrl: "http://host.ts.net" },
+        { ...tailnet, publicBaseUrl: "https://host.ts.net/path" },
+        { ...tailnet, ownerLogin: " " },
+        { ...tailnet, port: 0 },
+    ]) {
+        expect(() =>
+            validateConfig({ authToken: "t", tailnet: invalid })
+        ).toThrow()
+    }
 })
 
 describe("commitConfigChange + configChangeBody", () => {
