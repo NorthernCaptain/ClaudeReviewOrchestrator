@@ -8,7 +8,7 @@
     <!-- install.sh rewrites the absolute paths below at install time. -->
     <key>ProgramArguments</key>
     <array>
-      <string>__NODE_BIN__</string>
+__FNOX_ARGS__      <string>__NODE_BIN__</string>
       <string>__REPO_ROOT__/server/src/index.js</string>
     </array>
 
@@ -21,6 +21,8 @@
       <string>production</string>
       <key>LOG_LEVEL</key>
       <string>info</string>
+      <key>PATH</key>
+      <string>__LAUNCH_PATH__</string>
       <!-- Pin HOME and REVIEW_ORCH_CONFIG to the install-time values so
            the daemon always lands in the same place the installer
            configured, regardless of what launchd inherits from the

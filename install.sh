@@ -234,7 +234,9 @@ render_plist() {
     mkdir -p "$(dirname "$dst")"
     local out
     if ! out="$(node "$REPO_ROOT/install/render-plist.mjs" \
-            "$src" "$dst" "$node_bin" "$repo_root" "$home" "$gemini_home" 2>&1)"; then
+            "$src" "$dst" "$node_bin" "$repo_root" "$home" "$gemini_home" \
+            "${REVIEW_LAUNCHD_PATH:-}" "${REVIEW_LAUNCHD_FNOX_BIN:-}" "${REVIEW_LAUNCHD_FNOX_CONFIG:-}" \
+            "${REVIEW_LAUNCHD_CODEX_CHATGPT:-}" 2>&1)"; then
         echo "install: render-plist failed: $out" >&2
         exit 1
     fi

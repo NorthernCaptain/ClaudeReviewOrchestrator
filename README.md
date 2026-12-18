@@ -800,6 +800,16 @@ required.
 Pass `--launch` to also drop the launchd plist into
 `~/Library/LaunchAgents` and bootstrap the daemon.
 
+The generated launchd job sets a `PATH` including the selected Node
+directory, `~/.local/bin`, `~/bin`, and standard system and Homebrew paths.
+Set `REVIEW_LAUNCHD_PATH` at install time to add custom absolute directories.
+To load credentials with fnox, set `REVIEW_LAUNCHD_FNOX_BIN` and
+`REVIEW_LAUNCHD_FNOX_CONFIG` to absolute paths when installing. Set
+`REVIEW_LAUNCHD_CODEX_CHATGPT=1` to remove `OPENAI_API_KEY` after fnox loads
+secrets, so Codex can use its user login. That option applies only to the
+fnox wrapper. The plist contains paths only, not secret values. With neither
+fnox setting the job starts Node directly; setting only one fails rendering.
+
 ### Using codex as a main developer (`--codex`)
 
 The same review loop can drive the **codex CLI** as the coding agent, not

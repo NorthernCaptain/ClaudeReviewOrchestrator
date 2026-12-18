@@ -199,6 +199,66 @@ describe("renderPlist", () => {
         )
     })
 
+    test("the shipped plist starts fnox with an explicit config and reviewer PATH", () => {
+        const shipped = new URL(
+            "../launchd/com.leo.review-orchestrator.plist",
+            import.meta.url
+        )
+        const dest = path.join(dir, "out.plist")
+        renderPlist({
+            templatePath: shipped,
+            destPath: dest,
+            values: {
+                __NODE_BIN__: "/node bin/node",
+                __REPO_ROOT__: "/repo",
+                __HOME__: "/home&user",
+                __INSTALL_PATH__: "/custom/bin::relative:/usr/bin",
+                __FNOX_BIN__: "/usr/local/bin/fnox",
+                __FNOX_CONFIG__: "/home&user/fnox.toml",
+                __CODEX_CHATGPT__: "1",
+            },
+        })
+        const out = readFileSync(dest, "utf8")
+        expect(out).toContain("<string>/usr/local/bin/fnox</string>")
+        expect(out).toContain("<string>/home&amp;user/fnox.toml</string>")
+        expect(out).toContain(
+            "<string>/usr/bin/env</string>\n      <string>-u</string>\n      <string>OPENAI_API_KEY</string>"
+        )
+        expect(out).toContain(
+            "<string>/node bin:/home&amp;user/.local/bin:/home&amp;user/bin:/custom/bin:/usr/bin:"
+        )
+        expect(out).not.toContain(":relative:")
+    })
+
+    test("the fnox wrapper is opt-in and requires absolute paths", () => {
+        const shipped = new URL(
+            "../launchd/com.leo.review-orchestrator.plist",
+            import.meta.url
+        )
+        const dest = path.join(dir, "out.plist")
+        const base = { __NODE_BIN__: "/n", __REPO_ROOT__: "/r", __HOME__: "/h" }
+        renderPlist({ templatePath: shipped, destPath: dest, values: base })
+        expect(readFileSync(dest, "utf8")).not.toContain("fnox")
+        expect(() =>
+            renderPlist({
+                templatePath: shipped,
+                destPath: dest,
+                values: {
+                    ...base,
+                    __FNOX_BIN__: "fnox",
+                    __FNOX_CONFIG__: "/h/fnox.toml",
+                },
+            })
+        ).toThrow(/absolute paths/)
+        expect(() =>
+            renderPlist({
+                templatePath: shipped,
+                destPath: dest,
+                values: { ...base, __FNOX_CONFIG__: "/h/fnox.toml" },
+            })
+        ).toThrow(/absolute paths/)
+    })
+
     test("throws if a placeholder value is missing", () => {
         const dest = path.join(dir, "out.plist")
         expect(() =>
